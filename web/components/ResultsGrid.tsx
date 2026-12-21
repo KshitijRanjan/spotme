@@ -90,7 +90,16 @@ export default function ResultsGrid({ photos, onRetake, actions }: Props) {
       )}
 
       {open !== null && (
-        <Lightbox photos={photos} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />
+        <Lightbox
+          photos={photos}
+          index={open}
+          onIndex={setOpen}
+          onClose={() => {
+            setPage(Math.floor(open / PAGE_SIZE) + 1);
+            setOpen(null);
+          }}
+          fallbackFocus={() => gridRef.current}
+        />
       )}
     </div>
   );

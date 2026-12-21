@@ -49,7 +49,9 @@ export default function EventView({ slug }: { slug: string }) {
       selfie.current = blob;
       setPhase({ name: "scanning" });
       try {
-        setPhase({ name: "results", photos: await findMe(slug, blob) });
+        const photos = await findMe(slug, blob);
+        selfie.current = null; // success: drop the selfie; kept only for retry after an error
+        setPhase({ name: "results", photos });
       } catch (e) {
         setPhase({ name: "error", code: e instanceof ApiError ? e.code : "unavailable" });
       }
@@ -73,10 +75,14 @@ export default function EventView({ slug }: { slug: string }) {
       <div className="stack">
         <h1>We&apos;re having trouble connecting</h1>
         <p>Please check your connection and try again.</p>
-        <button type="button" className="btn btn-primary" onClick={() => {
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
             setEv({ kind: "loading" });
             setAttempt((n) => n + 1);
-          }}>
+          }}
+        >
           Try again
         </button>
       </div>
