@@ -59,7 +59,9 @@ _JOB_UPDATABLE = (
     "started_at",
     "finished_at",
 )
-STALE_JOB_INTERVAL = "6 hours"
+STALE_JOB_INTERVAL = "6 hours"  # a running job older than this is dead (Cloud Run task timeout)
+QUEUED_STALE_INTERVAL = "15 minutes"  # a job nobody picked up (execution never started)
+JOB_TIMED_OUT = "Import timed out."
 
 
 def _event(row) -> Event:
@@ -108,15 +110,15 @@ def add_photo(
     """Insert a photo and its faces atomically.
 
     None if (event_id, key) or (event_id, source_id) already exists. Raises EventEnded if the
-    event was purged: the share lock serialises with `purge_event_rows` (FOR UPDATE), so a
-    photo can never be added to an event after its rows were purged.
+    event was purged or no longer exists: the share lock serialises with `purge_event_rows`
+    (FOR UPDATE), so a photo can never be added to an event after its rows were purged.
     """
     literals = [to_literal(v) for v in vectors]  # validate before touching the DB
     with conn.transaction():
         ev = conn.execute(
             "SELECT ended_at FROM events WHERE id = %s FOR SHARE", (event_id,)
         ).fetchone()
-        if ev is not None and ev[0] is not None:
+        if ev is None or ev[0] is not None:  # purged, or deleted while this photo was in flight
             raise EventEnded(str(event_id))
         row = conn.execute(
             "INSERT INTO photos (event_id, key, thumb_key, source_id) VALUES (%s, %s, %s, %s) "
@@ -229,17 +231,29 @@ def _job(row) -> ImportJob:
     return ImportJob(*row)
 
 
+def reap_stale_import_jobs(conn: psycopg.Connection, event_id: UUID | None = None) -> int:
+    """Fail queued jobs older than 15 minutes and running jobs past STALE_JOB_INTERVAL.
+
+    One idempotent UPDATE (safe to race with itself); `event_id` None reaps every event.
+    """
+    scope = "event_id = %s AND " if event_id is not None else ""
+    with conn.transaction():
+        cur = conn.execute(
+            "UPDATE import_jobs SET state = 'failed', error = %s, finished_at = now() "
+            f"WHERE {scope}("
+            f"(state = 'running' AND COALESCE(started_at, created_at) "
+            f"< now() - interval '{STALE_JOB_INTERVAL}') OR "
+            f"(state = 'queued' AND created_at < now() - interval '{QUEUED_STALE_INTERVAL}'))",
+            (JOB_TIMED_OUT, *((event_id,) if event_id is not None else ())),
+        )
+    return cur.rowcount
+
+
 def start_import_job(conn: psycopg.Connection, event_id: UUID) -> UUID:
     """Create a queued job; race-safe per event. Raises ImportAlreadyRunning."""
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(event_id),))
-        conn.execute(
-            "UPDATE import_jobs SET state = 'failed', error = 'timed out', finished_at = now() "
-            "WHERE event_id = %s AND ("
-            f"(state = 'running' AND started_at < now() - interval '{STALE_JOB_INTERVAL}') OR "
-            f"(state = 'queued' AND created_at < now() - interval '{STALE_JOB_INTERVAL}'))",
-            (event_id,),
-        )
+        reap_stale_import_jobs(conn, event_id)
         active = conn.execute(
             "SELECT 1 FROM import_jobs WHERE event_id = %s AND state IN ('queued', 'running')",
             (event_id,),
@@ -311,6 +325,7 @@ _N_EVENT_COLS = len(_EVENT_COLS.split(","))
 def list_admin_events(conn: psycopg.Connection, slug: str | None = None) -> list[AdminEvent]:
     """Events (newest first) with photo counts and latest import job, in ONE query."""
     where = "WHERE e.slug = %s" if slug is not None else ""
+    reap_stale_import_jobs(conn)  # a dead job must read as failed, not as progress forever
     rows = conn.execute(
         f"SELECT {_ADMIN_E_COLS}, "
         "(SELECT count(*) FROM photos p WHERE p.event_id = e.id), "
@@ -334,6 +349,16 @@ def list_admin_events(conn: psycopg.Connection, slug: str | None = None) -> list
             )
         )
     return out
+
+
+def fail_import_job(conn: psycopg.Connection, job_id: UUID, error: str) -> None:
+    """Mark one still-active (queued/running) job failed; finished jobs are left alone."""
+    with conn.transaction():
+        conn.execute(
+            "UPDATE import_jobs SET state = 'failed', error = %s, finished_at = now() "
+            "WHERE id = %s AND state IN ('queued', 'running')",
+            (error, job_id),
+        )
 
 
 def fail_active_import_jobs(conn: psycopg.Connection, event_id: UUID, error: str) -> int:

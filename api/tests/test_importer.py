@@ -370,13 +370,13 @@ def test_event_gone_mid_run_stops_before_next_file(conn, pool, event, how):
     assert s.error == "Event removed or ended."
     # file 3 was already in flight when the event went away; nothing after it is stored
     assert len(drive.downloads) == 3
-    if how == "ended":
-        # purged (ended): the in-flight row is refused and the event's objects are removed
+    if how in ("ended", "deleted"):
+        # purged or removed: the in-flight row is refused and the event's objects are removed
         assert storage.objects == {}
+    if how == "ended":
         assert _photo_count(conn, event) == 2  # rows from before; the purge job deletes them
-    else:
-        assert len(storage.objects) == 6
     if how == "expired":
+        assert len(storage.objects) == 6
         assert _photo_count(conn, event) == 3
     if how != "deleted":
         assert _job(conn, event).state == "failed"
@@ -449,3 +449,58 @@ def test_failure_setting_running_state_marks_job_failed(conn, pool, event, monke
         _run(pool, FakeDrive({"fileaaaaaa1": _img()}))
     j = _job(conn, event)
     assert (j.state, j.error) == ("failed", "Import crashed.") and j.finished_at is not None
+
+
+def test_event_deleted_mid_import_cleans_the_prefix(conn, pool, event):
+    def act():
+        conn.execute("DELETE FROM events WHERE id = %s", (event,))
+
+    drive = FakeDrive({f"file{i:07d}x": _img() for i in range(4)})
+    storage = InMemoryStorage()
+    s = _run(pool, drive, engine=_mid_run_engine(2, act), storage=storage)
+    assert s.error == "Event removed or ended."
+    assert storage.objects == {}  # EventEnded (not an FK error) ran the prefix cleanup
+
+
+def test_cli_setup_failure_with_job_id_marks_job_failed(conn, pool, event, monkeypatch, capsys):
+    jid = repo.start_import_job(conn, event)
+    monkeypatch.delenv("DRIVE_API_KEY", raising=False)
+    from spotme import config
+
+    if hasattr(config.get_settings, "cache_clear"):
+        config.get_settings.cache_clear()
+    rc = main(
+        ["import-drive", "party", "--job-id", str(jid)],
+        engine=_engine(),
+        storage=InMemoryStorage(),
+        pool=pool,
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "DRIVE_API_KEY is not set" in err
+    j = _job(conn, event)
+    assert (j.state, j.error) == ("failed", "Import could not start.")
+    assert j.finished_at is not None
+
+
+def test_cli_marking_failure_never_masks_the_original_error(conn, pool, event, monkeypatch, capsys):
+    jid = repo.start_import_job(conn, event)
+    monkeypatch.delenv("DRIVE_API_KEY", raising=False)
+    from spotme import config
+
+    if hasattr(config.get_settings, "cache_clear"):
+        config.get_settings.cache_clear()
+
+    def boom(*a, **k):
+        raise RuntimeError("postgresql://u:pw@h/db")
+
+    monkeypatch.setattr(repo, "fail_import_job", boom)
+    rc = main(
+        ["import-drive", "party", "--job-id", str(jid)],
+        engine=_engine(),
+        storage=InMemoryStorage(),
+        pool=pool,
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "DRIVE_API_KEY is not set" in err and "pw@h" not in err

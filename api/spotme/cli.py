@@ -420,6 +420,31 @@ def _build_drive():
     return DriveClient(key)
 
 
+IMPORT_COULD_NOT_START = "Import could not start."
+
+
+def _fail_job_best_effort(args, pool) -> None:
+    """Setup failed before `run_import` took over: do not leave the job queued for 15 min.
+
+    Never raises and never prints: the original error is what the caller reports.
+    """
+    job = getattr(args, "job_id", None) if args.func is cmd_import_drive else None
+    if not job:
+        return
+    try:
+        job_id = UUID(job)
+        if pool is not None:
+            with pool.connection() as conn:
+                repo.fail_import_job(conn, job_id, IMPORT_COULD_NOT_START)
+            return
+        url = get_settings().database_url
+        if url:
+            with psycopg.connect(url, autocommit=True, connect_timeout=10) as conn:
+                repo.fail_import_job(conn, job_id, IMPORT_COULD_NOT_START)
+    except Exception:
+        pass
+
+
 def main(argv=None, *, engine=None, storage=None, pool=None, drive=None) -> int:
     parser = build_parser()
     try:
@@ -472,10 +497,15 @@ def main(argv=None, *, engine=None, storage=None, pool=None, drive=None) -> int:
         return args.func(args, pool, engine, storage)
     except CliError as e:
         print(f"spotme: error: {e}", file=sys.stderr)
+        _fail_job_best_effort(args, pool)
         return e.code
     except (psycopg.OperationalError, BotoCoreError, ClientError) as e:
         print(f"spotme: error: {_friendly(e)}", file=sys.stderr)
+        _fail_job_best_effort(args, pool)
         return 1
+    except Exception:
+        _fail_job_best_effort(args, pool)
+        raise
     finally:
         if own_pool:
             pool.close()

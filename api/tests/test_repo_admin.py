@@ -86,7 +86,7 @@ def test_stale_running_job_is_reaped_and_a_new_one_can_start(conn):
     row = conn.execute(
         "SELECT state, error, finished_at FROM import_jobs WHERE id = %s", (old,)
     ).fetchone()
-    assert row[0] == "failed" and row[1] == "timed out" and row[2] is not None
+    assert row[0] == "failed" and row[1] == "Import timed out." and row[2] is not None
 
 
 def test_stale_queued_job_is_reaped(conn):
@@ -299,7 +299,7 @@ def test_list_admin_events_one_query_with_counts_and_latest_job(conn):
     j2 = repo.start_import_job(conn, a)
     counting = _CountingConn(conn)
     rows = repo.list_admin_events(counting)
-    assert counting.executes == 1
+    assert counting.executes == 2  # one stale-job reap + ONE select regardless of event count
     by = {r.event.slug: r for r in rows}
     assert by["a"].photo_count == 2 and by["a"].job.id == j2
     assert by["b"].photo_count == 0 and by["b"].job is None
@@ -319,3 +319,69 @@ def test_fail_active_import_jobs(conn):
     assert job.state == "failed" and job.error == "Event deleted." and job.finished_at
     states = [r[0] for r in conn.execute("SELECT state FROM import_jobs ORDER BY created_at")]
     assert states == ["done", "failed"]
+
+
+# -- stale job handling at read time ----------------------------------------------------------
+
+
+def _job_state(conn, jid):
+    return conn.execute("SELECT state, error FROM import_jobs WHERE id = %s", (jid,)).fetchone()
+
+
+def _age(conn, jid, *, state="queued", created=None, started=None):
+    conn.execute(
+        "UPDATE import_jobs SET state = %s, "
+        "created_at = now() - %s::interval, "
+        "started_at = CASE WHEN %s::text IS NULL THEN NULL ELSE now() - %s::interval END "
+        "WHERE id = %s",
+        (state, created or "0 seconds", started, started, jid),
+    )
+
+
+def test_list_keeps_fresh_queued_job_queued(conn):
+    eid = repo.create_event(conn, "ev", "Ev")
+    jid = repo.start_import_job(conn, eid)
+    _age(conn, jid, created="14 minutes")
+    [row] = repo.list_admin_events(conn)
+    assert row.job.state == "queued" and row.job.error is None
+
+
+def test_list_fails_queued_job_older_than_15_minutes_and_sync_is_allowed(conn):
+    eid = repo.create_event(conn, "ev", "Ev")
+    jid = repo.start_import_job(conn, eid)
+    _age(conn, jid, created="16 minutes")
+    [row] = repo.list_admin_events(conn, slug="ev")
+    assert (row.job.state, row.job.error) == ("failed", "Import timed out.")
+    assert row.job.finished_at is not None
+    assert repo.start_import_job(conn, eid) != jid
+
+
+def test_list_fails_running_job_past_stale_interval(conn):
+    eid = repo.create_event(conn, "ev", "Ev")
+    jid = repo.start_import_job(conn, eid)
+    _age(conn, jid, state="running", created="7 hours", started="6 hours 5 minutes")
+    [row] = repo.list_admin_events(conn)
+    assert (row.job.state, row.job.error) == ("failed", "Import timed out.")
+
+
+def test_list_keeps_recent_running_job_running_even_if_created_long_ago(conn):
+    eid = repo.create_event(conn, "ev", "Ev")
+    jid = repo.start_import_job(conn, eid)
+    _age(conn, jid, state="running", created="2 hours", started="1 hour")
+    [row] = repo.list_admin_events(conn)
+    assert row.job.state == "running"
+    assert _job_state(conn, jid) == ("running", None)
+
+
+def test_queued_job_between_15_minutes_and_6_hours_is_reaped_by_start_too(conn):
+    eid = repo.create_event(conn, "ev", "Ev")
+    jid = repo.start_import_job(conn, eid)
+    _age(conn, jid, created="30 minutes")
+    assert repo.start_import_job(conn, eid) != jid
+
+
+def test_add_photo_raises_event_ended_when_event_row_is_gone(conn):
+    eid = repo.create_event(conn, "ev", "Ev")
+    conn.execute("DELETE FROM events WHERE id = %s", (eid,))
+    with pytest.raises(repo.EventEnded):
+        repo.add_photo(conn, eid, "k", "t", [])
