@@ -18,6 +18,11 @@ class Settings:
     r2_bucket: str
     public_base_url: str
     drive_api_key: str = field(default="", repr=False)  # Google Drive API key (env DRIVE_API_KEY)
+    # Shared secret for /admin/* (env ADMIN_SECRET). Empty = admin API disabled (404).
+    admin_secret: str = field(default="", repr=False)
+    # Cloud Run Job resource name for imports (env CLOUD_RUN_IMPORT_JOB), e.g.
+    # projects/<p>/locations/<l>/jobs/spotme-import. Empty = admin sync disabled (503).
+    cloud_run_import_job: str = ""
     trust_proxy: bool = False  # honour X-Forwarded-For (env TRUST_PROXY=1)
     trust_proxy_hops: int = 1  # XFF entry this many positions from the right is the client
 
@@ -37,6 +42,9 @@ def get_settings() -> Settings:
         r2_bucket=env.get("R2_BUCKET", ""),
         public_base_url=env.get("PUBLIC_BASE_URL", ""),
         drive_api_key=env.get("DRIVE_API_KEY", ""),
+        # Stripped: secrets read from Secret Manager often carry a trailing newline.
+        admin_secret=env.get("ADMIN_SECRET", "").strip(),
+        cloud_run_import_job=env.get("CLOUD_RUN_IMPORT_JOB", "").strip(),
         trust_proxy=env.get("TRUST_PROXY", "") == "1",
         trust_proxy_hops=max(1, int(env.get("TRUST_PROXY_HOPS", "1"))),
     )

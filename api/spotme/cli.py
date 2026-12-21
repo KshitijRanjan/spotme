@@ -25,7 +25,7 @@ from spotme import db, repo
 from spotme.config import get_settings
 from spotme.engine import FaceEngine
 from spotme.images import ImageError, load_image
-from spotme.storage import R2Storage, Storage, make_thumbnail
+from spotme.storage import R2Storage, Storage, make_thumbnail, missing_r2_settings
 
 SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 WORKERS = 4
@@ -385,13 +385,7 @@ def _build_engine() -> FaceEngine:
 
 def _build_storage() -> Storage:
     s = get_settings()
-    required = {
-        "R2_ENDPOINT_URL": s.r2_endpoint_url,
-        "R2_ACCESS_KEY_ID": s.r2_access_key_id,
-        "R2_SECRET_ACCESS_KEY": s.r2_secret_access_key,
-        "R2_BUCKET": s.r2_bucket,
-    }
-    missing = [k for k, v in required.items() if not v]
+    missing = missing_r2_settings(s)
     if missing:
         raise CliError("missing storage settings: " + ", ".join(missing))
     return R2Storage(s)

@@ -18,7 +18,9 @@ from spotme import db
 from spotme.config import get_settings
 from spotme.db import get_pool
 from spotme.engine import FaceEmbedding, FaceEngine, FakeEngine, seeded_vector
+from spotme.jobs import CloudRunJobRunner
 from spotme.routes import create_app
+from spotme.storage import R2Storage, missing_r2_settings
 
 __all__ = ["create_app", "create_app_from_env", "startup_checks", "FAKE_FACE_SEED"]
 
@@ -69,12 +71,29 @@ def startup_checks(pool) -> None:
         log.error("startup check failed: %s", type(e).__name__)
 
 
+def _build_storage(settings) -> R2Storage | None:
+    """R2 storage for admin deletes, or None (admin delete then answers 503)."""
+    return None if missing_r2_settings(settings) else R2Storage(settings)
+
+
+def _build_runner(settings) -> CloudRunJobRunner | None:
+    """Cloud Run import job runner, or None (admin sync then answers 503).
+
+    A malformed CLOUD_RUN_IMPORT_JOB raises ValueError: fail the deploy, not the first sync.
+    """
+    job = settings.cloud_run_import_job
+    return CloudRunJobRunner(job) if job else None
+
+
 def create_app_from_env() -> FastAPI:
+    settings = get_settings()
+    storage = _build_storage(settings)
+    runner = _build_runner(settings)
     pool = get_pool()
     threading.Thread(
         target=startup_checks, args=(pool,), name="startup-checks", daemon=True
     ).start()
-    return create_app(get_settings(), _build_engine(), pool)
+    return create_app(settings, _build_engine(), pool, storage=storage, runner=runner)
 
 
 _app: FastAPI | None = None

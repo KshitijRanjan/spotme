@@ -249,3 +249,71 @@ def latest_import_job(conn: psycopg.Connection, event_id: UUID) -> ImportJob | N
         (event_id,),
     ).fetchone()
     return _job(row) if row else None
+
+
+# -- admin API (Task 20) -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AdminEvent:
+    event: Event
+    photo_count: int
+    job: ImportJob | None  # latest import job, if any
+
+
+def create_event_admin(
+    conn: psycopg.Connection,
+    slug: str,
+    name: str,
+    drive_folder_id: str,
+    expires_at: datetime,
+) -> UUID:
+    """Create an event with its Drive folder and expiry atomically (nothing on failure)."""
+    with conn.transaction():
+        event_id = create_event(conn, slug, name)  # nested: savepoint inside this transaction
+        set_event_admin_fields(conn, event_id, drive_folder_id, expires_at)
+    return event_id
+
+
+_ADMIN_E_COLS = ", ".join(f"e.{c.strip()}" for c in _EVENT_COLS.split(","))
+_ADMIN_J_COLS = ", ".join(f"j.{c.strip()}" for c in _JOB_COLS.split(","))
+_N_EVENT_COLS = len(_EVENT_COLS.split(","))
+
+
+def list_admin_events(conn: psycopg.Connection, slug: str | None = None) -> list[AdminEvent]:
+    """Events (newest first) with photo counts and latest import job, in ONE query."""
+    where = "WHERE e.slug = %s" if slug is not None else ""
+    rows = conn.execute(
+        f"SELECT {_ADMIN_E_COLS}, "
+        "(SELECT count(*) FROM photos p WHERE p.event_id = e.id), "
+        f"{_ADMIN_J_COLS} "
+        "FROM events e "
+        "LEFT JOIN LATERAL ("
+        f"  SELECT {_JOB_COLS} FROM import_jobs WHERE event_id = e.id "
+        "  ORDER BY created_at DESC, id LIMIT 1"
+        ") j ON true "
+        f"{where} ORDER BY e.created_at DESC, e.slug",
+        (slug,) if slug is not None else (),
+    ).fetchall()
+    out = []
+    for r in rows:
+        job_row = r[_N_EVENT_COLS + 1 :]
+        out.append(
+            AdminEvent(
+                event=_event(r[:_N_EVENT_COLS]),
+                photo_count=r[_N_EVENT_COLS],
+                job=_job(job_row) if job_row[0] is not None else None,
+            )
+        )
+    return out
+
+
+def fail_active_import_jobs(conn: psycopg.Connection, event_id: UUID, error: str) -> int:
+    """Mark every queued/running import job of the event failed. Returns how many."""
+    with conn.transaction():
+        cur = conn.execute(
+            "UPDATE import_jobs SET state = 'failed', error = %s, finished_at = now() "
+            "WHERE event_id = %s AND state IN ('queued', 'running')",
+            (error, event_id),
+        )
+    return cur.rowcount

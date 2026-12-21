@@ -254,3 +254,68 @@ def test_delete_event_cascades_import_jobs(conn):
     assert conn.execute("SELECT count(*) FROM import_jobs").fetchone()[0] == 1
     repo.delete_event(conn, "ev")
     assert conn.execute("SELECT count(*) FROM import_jobs").fetchone()[0] == 0
+
+
+# -- admin helpers (Task 20) ---------------------------------------------------------------
+
+
+def test_create_event_admin_sets_fields_in_one_transaction(conn):
+    eid = repo.create_event_admin(conn, "adm", "Adm", "folder123", NOW + timedelta(days=30))
+    ev = repo.get_event(conn, "adm")
+    assert ev.id == eid and ev.drive_folder_id == "folder123"
+    assert ev.expires_at == NOW + timedelta(days=30)
+
+
+def test_create_event_admin_rolls_back_on_failure(conn, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(repo, "set_event_admin_fields", boom)
+    with pytest.raises(RuntimeError):
+        repo.create_event_admin(conn, "adm", "Adm", "f", NOW)
+    assert repo.get_event(conn, "adm") is None
+
+
+class _CountingConn:
+    def __init__(self, conn):
+        self._conn = conn
+        self.executes = 0
+
+    def execute(self, *a, **k):
+        self.executes += 1
+        return self._conn.execute(*a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def test_list_admin_events_one_query_with_counts_and_latest_job(conn):
+    a = repo.create_event(conn, "a", "A")
+    repo.create_event(conn, "b", "B")
+    repo.add_photo(conn, a, "k1", "t1", [seeded_vector(1)])
+    repo.add_photo(conn, a, "k2", "t2", [])
+    j1 = repo.start_import_job(conn, a)
+    repo.update_import_job(conn, j1, state="done")
+    j2 = repo.start_import_job(conn, a)
+    counting = _CountingConn(conn)
+    rows = repo.list_admin_events(counting)
+    assert counting.executes == 1
+    by = {r.event.slug: r for r in rows}
+    assert by["a"].photo_count == 2 and by["a"].job.id == j2
+    assert by["b"].photo_count == 0 and by["b"].job is None
+    one = repo.list_admin_events(conn, slug="b")
+    assert [r.event.slug for r in one] == ["b"]
+    assert repo.list_admin_events(conn, slug="zzz") == []
+
+
+def test_fail_active_import_jobs(conn):
+    a = repo.create_event(conn, "a", "A")
+    done = repo.start_import_job(conn, a)
+    repo.update_import_job(conn, done, state="done")
+    run = repo.start_import_job(conn, a)
+    repo.update_import_job(conn, run, state="running")
+    assert repo.fail_active_import_jobs(conn, a, "Event deleted.") == 1
+    job = repo.latest_import_job(conn, a)
+    assert job.state == "failed" and job.error == "Event deleted." and job.finished_at
+    states = [r[0] for r in conn.execute("SELECT state FROM import_jobs ORDER BY created_at")]
+    assert states == ["done", "failed"]

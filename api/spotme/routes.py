@@ -7,6 +7,8 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
@@ -101,7 +103,21 @@ async def _read_upload(request: Request) -> tuple[bytes, str]:
         await upload.close()
 
 
-def create_app(settings: Settings, engine: FaceEngine, pool: Any) -> FastAPI:
+def create_app(
+    settings: Settings,
+    engine: FaceEngine,
+    pool: Any,
+    *,
+    storage: Any = None,
+    runner: Any = None,
+) -> FastAPI:
+    """Guest routes plus the /admin router (disabled unless `settings.admin_secret` is set).
+
+    `storage` (delete) and `runner` (sync) are optional: without them those admin routes
+    answer 503; nothing ever falls back to a fake.
+    """
+    from spotme import admin  # admin imports ApiError/SLUG_RE from this module
+
     app = FastAPI(title="SpotMe API", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.pool = pool
     app.state.engine = engine
@@ -173,6 +189,13 @@ def create_app(settings: Settings, engine: FaceEngine, pool: Any) -> FastAPI:
         }
 
     app.include_router(router)
+    app.include_router(admin.create_admin_router(settings, pool, storage, runner))
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        if admin.is_admin_path(request.scope.get("path", "")):
+            return _err(422, "invalid_request")  # no echo of the submitted values
+        return await request_validation_exception_handler(request, exc)
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError):
@@ -196,6 +219,10 @@ def create_app(settings: Settings, engine: FaceEngine, pool: Any) -> FastAPI:
             # Class name only: no message/traceback, which could echo request data.
             log.error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
             return _err(500, "internal")
+
+    # Between CORS and the catch-all: /admin is guarded before routing and body parsing.
+    # Admin is server-to-server only: X-Admin-Secret is NOT in the guest CORS allow-list.
+    app.middleware("http")(admin.admin_guard(settings))
 
     app.add_middleware(
         CORSMiddleware,

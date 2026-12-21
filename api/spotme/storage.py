@@ -23,6 +23,17 @@ class Storage(Protocol):
     def delete_prefix(self, prefix: str) -> None: ...
 
 
+def missing_r2_settings(settings: Settings) -> list[str]:
+    """Names of the R2 env settings that are empty (all four are needed for R2Storage)."""
+    required = {
+        "R2_ENDPOINT_URL": settings.r2_endpoint_url,
+        "R2_ACCESS_KEY_ID": settings.r2_access_key_id,
+        "R2_SECRET_ACCESS_KEY": settings.r2_secret_access_key,
+        "R2_BUCKET": settings.r2_bucket,
+    }
+    return [k for k, v in required.items() if not v]
+
+
 class R2Storage:
     """Storage backed by an R2 bucket. Objects are immutable, so they get a year-long cache."""
 
