@@ -18,7 +18,8 @@ class Settings:
     r2_bucket: str
     public_base_url: str
     drive_api_key: str = field(default="", repr=False)  # Google Drive API key (env DRIVE_API_KEY)
-    # Shared secret for /admin/* (env ADMIN_SECRET). Empty = admin API disabled (404).
+    # Shared secret for /admin/* (env ADMIN_SECRET); generate with `openssl rand -hex 32`.
+    # Empty or shorter than 32 characters = admin API disabled (every /admin path 404s).
     admin_secret: str = field(default="", repr=False)
     # Cloud Run Job resource name for imports (env CLOUD_RUN_IMPORT_JOB), e.g.
     # projects/<p>/locations/<l>/jobs/spotme-import. Empty = admin sync disabled (503).

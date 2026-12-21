@@ -14,7 +14,7 @@ from spotme.jobs import CloudRunJobRunner, FakeJobRunner, JobStartError, Metadat
 from spotme.routes import create_app
 from spotme.storage import InMemoryStorage
 
-SECRET = "s3cret-admin-value-0123456789"
+SECRET = "s3cret-admin-value-0123456789-abcdefghij"  # >= 32 chars
 ORIGIN = "https://app.example.com"
 FOLDER = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 DRIVE_URL = f"https://drive.google.com/drive/folders/{FOLDER}?usp=sharing"
@@ -167,8 +167,10 @@ def test_secret_compare_uses_compare_digest(client, monkeypatch):
 
 
 def test_non_ascii_secret_matches_utf8_header(make_client):
-    c = make_client(admin_secret="pässwörd-0123456789")
-    ok = c.get("/admin/events", headers={"X-Admin-Secret": "pässwörd-0123456789".encode()})
+    c = make_client(admin_secret="pässwörd-0123456789-0123456789-0123")
+    ok = c.get(
+        "/admin/events", headers={"X-Admin-Secret": "pässwörd-0123456789-0123456789-0123".encode()}
+    )
     assert ok.status_code == 200
     assert c.get("/admin/events", headers={"X-Admin-Secret": b"p\xe4ss"}).status_code == 401
 
@@ -764,3 +766,87 @@ def test_cloud_run_job_runner_default_token_provider_uses_metadata():
 def test_job_runner_repr_has_no_token():
     r = CloudRunJobRunner(JOB_NAME, token_provider=lambda: "tok-123")
     assert "tok-123" not in repr(r)
+
+
+# -- fix round 1: secret strength, slug-only retry ---------------------------------------
+
+SECRET_31 = "a" * 31
+SECRET_32 = "b" * 32
+
+
+@pytest.mark.parametrize("method,path,body", ROUTES)
+def test_31_char_secret_disables_admin_even_with_correct_header(
+    conn, make_client, method, path, body
+):
+    _event(conn)
+    c = make_client(admin_secret=SECRET_31)
+    r = c.request(method, path, json=body, headers={"X-Admin-Secret": SECRET_31})
+    assert r.status_code == 404 and r.json() == {"error": "not_found"}
+    assert repo.get_event(conn, "ev") is not None
+
+
+def test_31_char_secret_404_for_unknown_admin_paths(make_client):
+    c = make_client(admin_secret=SECRET_31)
+    r = c.request("PUT", "/admin/events", headers={"X-Admin-Secret": SECRET_31})
+    assert r.status_code == 404
+
+
+def test_32_char_secret_works(conn, make_client):
+    _event(conn)
+    c = make_client(admin_secret=SECRET_32)
+    assert c.get("/admin/events", headers={"X-Admin-Secret": SECRET_32}).status_code == 200
+    assert c.get("/admin/events", headers={"X-Admin-Secret": SECRET_31}).status_code == 401
+
+
+def test_admin_enabled_is_the_shared_predicate(make_client, monkeypatch):
+    monkeypatch.setattr(admin, "admin_enabled", lambda s: False)
+    r = make_client().get("/admin/events", headers=AUTH)
+    assert r.status_code == 404
+
+
+def test_short_secret_warning_logged_once_without_secret(make_client, caplog):
+    with caplog.at_level(logging.DEBUG, logger="spotme"):
+        c = make_client(admin_secret=SECRET_31)
+        c.get("/admin/events", headers={"X-Admin-Secret": SECRET_31})
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert msgs == ["ADMIN_SECRET is shorter than 32 characters; admin API disabled"]
+    assert SECRET_31 not in caplog.text and "aaaa" not in caplog.text
+
+
+def test_no_warning_when_unset_or_strong(make_client, caplog):
+    with caplog.at_level(logging.DEBUG, logger="spotme"):
+        make_client(admin_secret="")
+        make_client(admin_secret=SECRET_32)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_create_does_not_retry_non_slug_unique_violation(conn, client, monkeypatch):
+    import psycopg.errors
+
+    calls = []
+
+    class FakeDiag:
+        constraint_name = "some_other_key"
+
+    class OtherUnique(psycopg.errors.UniqueViolation):
+        @property
+        def diag(self):
+            return FakeDiag()
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise OtherUnique("duplicate key")
+
+    monkeypatch.setattr(repo, "create_event_admin", boom)
+    r = client.post("/admin/events", json={"name": "A", "drive_url": DRIVE_URL}, headers=AUTH)
+    assert r.status_code == 500 and r.json() == {"error": "internal"}
+    assert calls == [1]  # not retried
+
+
+def test_slug_unique_violation_has_expected_constraint_name(conn):
+    import psycopg.errors
+
+    repo.create_event(conn, "dup", "A")
+    with pytest.raises(psycopg.errors.UniqueViolation) as ei:
+        repo.create_event(conn, "dup", "B")
+    assert ei.value.diag.constraint_name == admin.SLUG_CONSTRAINT

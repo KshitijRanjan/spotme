@@ -1,7 +1,8 @@
 """Owner-only admin API under /admin, called server-to-server by the admin Worker.
 
 Access: `X-Admin-Secret` must equal `Settings.admin_secret` (constant-time compare). With no
-secret configured every /admin path answers 404 as if absent. The check runs twice: in a
+secret configured, or one shorter than MIN_SECRET_LEN characters, every /admin path answers
+404 as if absent (`admin_enabled` is the one predicate both guards use). The check runs twice: in a
 middleware (before routing and body parsing, so nothing about the routes leaks) and as a
 router dependency (so the router is never reachable unguarded).
 
@@ -32,6 +33,9 @@ log = logging.getLogger("spotme")
 PREFIX = "/admin"
 HEADER = "X-Admin-Secret"
 SLUG_ATTEMPTS = 5
+SLUG_CONSTRAINT = "events_slug_key"  # UNIQUE (slug) in migrations/001_init.sql
+MIN_SECRET_LEN = 32  # characters; `openssl rand -hex 32` gives 64
+SHORT_SECRET_WARNING = "ADMIN_SECRET is shorter than 32 characters; admin API disabled"
 JOB_START_FAILED = "Could not start the import."
 EVENT_DELETED = "Event deleted."
 
@@ -50,9 +54,14 @@ def _secret_matches(expected: str, provided: str | None) -> bool:
     return hmac.compare_digest(got, expected.encode("utf-8")) and bool(provided)
 
 
+def admin_enabled(settings: Settings) -> bool:
+    """The admin API exists only with a configured secret of at least MIN_SECRET_LEN chars."""
+    return len(settings.admin_secret) >= MIN_SECRET_LEN
+
+
 def check_admin(settings: Settings, request: Request) -> None:
     """404 when the admin API is disabled, 401 unless the shared secret matches."""
-    if not settings.admin_secret:
+    if not admin_enabled(settings):
         raise ApiError(404, "not_found")
     if not _secret_matches(settings.admin_secret, request.headers.get(HEADER)):
         raise ApiError(401, "unauthorized")
@@ -142,6 +151,9 @@ def create_admin_router(
     storage: Storage | None,
     runner: JobRunner | None,
 ) -> APIRouter:
+    if settings.admin_secret and not admin_enabled(settings):
+        log.warning(SHORT_SECRET_WARNING)  # never the value, nor any part of it
+
     def require_admin(request: Request) -> None:
         check_admin(settings, request)
 
@@ -162,7 +174,9 @@ def create_admin_router(
             try:
                 with pool.connection() as conn:
                     repo.create_event_admin(conn, slug, body.name, folder_id, expires_at)
-            except psycopg.errors.UniqueViolation:
+            except psycopg.errors.UniqueViolation as e:
+                if e.diag.constraint_name != SLUG_CONSTRAINT:
+                    raise  # some other uniqueness problem: never mask it by retrying
                 continue
             return JSONResponse(
                 {"slug": slug, "name": body.name, "expires_at": _iso(expires_at)},
