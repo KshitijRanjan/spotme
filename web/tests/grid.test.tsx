@@ -159,7 +159,7 @@ describe("error states", () => {
     ["rate_limited", /too many tries/i, /try again/i],
     ["unavailable", /trouble connecting/i, /try again/i],
   ] as const)("%s renders message and action", async (code, msg, action) => {
-    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Ev" });
+    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Ev", expiresAt: null });
     vi.mocked(api.findMe).mockRejectedValue(new api.ApiError(code));
     render(<EventView slug="a" />);
     fireEvent.click(await screen.findByRole("button", { name: /find my photos/i }));
@@ -171,7 +171,7 @@ describe("error states", () => {
 
 describe("EventView flows", () => {
   async function reachResults(photos: Photo[]) {
-    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Ev" });
+    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Ev", expiresAt: null });
     vi.mocked(api.findMe).mockResolvedValue(photos);
     render(<EventView slug="a" />);
     fireEvent.click(await screen.findByRole("button", { name: /find my photos/i }));
@@ -195,7 +195,7 @@ describe("EventView flows", () => {
   });
 
   it("unavailable retry re-sends the same blob without reopening the camera", async () => {
-    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Ev" });
+    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Ev", expiresAt: null });
     vi.mocked(api.findMe).mockRejectedValueOnce(new api.ApiError("unavailable")).mockResolvedValueOnce(mk(2));
     render(<EventView slug="a" />);
     fireEvent.click(await screen.findByRole("button", { name: /find my photos/i }));

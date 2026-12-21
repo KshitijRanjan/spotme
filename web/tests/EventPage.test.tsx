@@ -21,7 +21,7 @@ describe("EventView", () => {
   });
 
   it("shows the event name and privacy note", async () => {
-    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Asha & Raj" });
+    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Asha & Raj", expiresAt: null });
     render(<EventView slug="a" />);
     expect(await screen.findByRole("heading", { name: "Asha & Raj" })).toBeInTheDocument();
     expect(screen.getByText("Your selfie is processed instantly and never stored.")).toBeInTheDocument();

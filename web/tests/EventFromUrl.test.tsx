@@ -5,7 +5,7 @@ vi.mock("@/lib/api", async (orig) => {
   const actual = await orig<typeof import("@/lib/api")>();
   return {
     ...actual,
-    getEvent: vi.fn().mockResolvedValue({ slug: "ok", name: "Ok Event" }),
+    getEvent: vi.fn().mockResolvedValue({ slug: "ok", name: "Ok Event", expiresAt: null }),
     warmUp: vi.fn().mockResolvedValue(undefined),
     findMe: vi.fn(),
   };

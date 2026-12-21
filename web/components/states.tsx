@@ -11,8 +11,11 @@ const READ_FAIL: ErrorCopy = {
   label: "Retake",
 };
 
+/** Retryable/retake-able errors. "expired" is not one: it renders <EventEnded> instead. */
+export type ErrorStateCode = Exclude<ApiErrorCode, "expired">;
+
 /** Exhaustive: adding an ApiErrorCode without an entry here is a compile error. */
-export const ERROR_STATES: Record<ApiErrorCode, ErrorCopy> = {
+export const ERROR_STATES: Record<ErrorStateCode, ErrorCopy> = {
   no_face: {
     heading: "We couldn't see a face",
     help: "Try again in good light, facing the camera.",
@@ -51,7 +54,7 @@ export function ErrorState({
   onRetake,
   onRetry,
 }: {
-  code: ApiErrorCode;
+  code: ErrorStateCode;
   onRetake: () => void;
   onRetry: () => void;
 }) {

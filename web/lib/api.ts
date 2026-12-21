@@ -1,12 +1,13 @@
 export type Photo = { id: string; url: string; thumb_url: string };
-export type EventInfo = { slug: string; name: string };
+export type EventInfo = { slug: string; name: string; expiresAt: string | null };
 export type ApiErrorCode =
   | "no_face"
   | "bad_type"
   | "too_large"
   | "corrupt"
   | "rate_limited"
-  | "unavailable";
+  | "unavailable"
+  | "expired";
 
 export class ApiError extends Error {
   code: ApiErrorCode;
@@ -61,6 +62,7 @@ async function errorBody(res: Response): Promise<string | undefined> {
 }
 
 function mapError(status: number, code: string | undefined): ApiError {
+  if (status === 410 && code === "expired") return new ApiError("expired");
   if (status === 429) return new ApiError("rate_limited");
   if (status === 422 && code === "no_face") return new ApiError("no_face");
   if (status === 400 && (code === "bad_type" || code === "too_large" || code === "corrupt"))
@@ -101,10 +103,11 @@ export async function getEvent(
 ): Promise<EventInfo | null> {
   const res = await requestWithRetry(`/events/${encodeURIComponent(slug)}`, () => ({}), opts.onWaking);
   if (res.status === 404) return null;
+  if (res.status === 410) throw new ApiError("expired");
   if (!res.ok) throw new ApiError("unavailable");
   try {
     const j = await res.json();
-    return { slug: j.slug, name: j.name };
+    return { slug: j.slug, name: j.name, expiresAt: typeof j.expires_at === "string" ? j.expires_at : null };
   } catch {
     throw new ApiError("unavailable");
   }

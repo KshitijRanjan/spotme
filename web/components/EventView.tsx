@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, findMe, getEvent, warmUp, type ApiErrorCode, type EventInfo, type Photo } from "@/lib/api";
+import { ApiError, findMe, getEvent, warmUp, type EventInfo, type Photo } from "@/lib/api";
+import EventEnded from "./EventEnded";
 import EventNotFound from "./EventNotFound";
 import Camera from "./Camera";
 import DownloadAll from "./DownloadAll";
 import ResultsGrid from "./ResultsGrid";
 import ShareDialog from "./ShareDialog";
-import { ErrorState } from "./states";
+import { ErrorState, type ErrorStateCode } from "./states";
 import { eventUrl } from "@/lib/qr";
 
 type Phase =
@@ -15,9 +16,17 @@ type Phase =
   | { name: "camera" }
   | { name: "scanning" }
   | { name: "results"; photos: Photo[] }
-  | { name: "error"; code: ApiErrorCode };
+  | { name: "error"; code: ErrorStateCode };
 
-type EventState = { kind: "loading" } | { kind: "waking" } | { kind: "missing" } | { kind: "down" } | { kind: "ok"; event: EventInfo };
+type EventState =
+  | { kind: "loading" }
+  | { kind: "waking" }
+  | { kind: "missing" }
+  | { kind: "ended"; name?: string }
+  | { kind: "down" }
+  | { kind: "ok"; event: EventInfo };
+
+const isExpired = (e: unknown) => e instanceof ApiError && e.code === "expired";
 
 export default function EventView({ slug }: { slug: string }) {
   const [ev, setEv] = useState<EventState>({ kind: "loading" });
@@ -42,7 +51,7 @@ export default function EventView({ slug }: { slug: string }) {
     let alive = true;
     getEvent(slug, { onWaking: () => alive && setEv({ kind: "waking" }) })
       .then((event) => alive && setEv(event ? { kind: "ok", event } : { kind: "missing" }))
-      .catch(() => alive && setEv({ kind: "down" }));
+      .catch((e) => alive && setEv(isExpired(e) ? { kind: "ended" } : { kind: "down" }));
     return () => {
       alive = false;
     };
@@ -57,7 +66,15 @@ export default function EventView({ slug }: { slug: string }) {
         selfie.current = null; // success: drop the selfie; kept only for retry after an error
         setPhase({ name: "results", photos });
       } catch (e) {
-        setPhase({ name: "error", code: e instanceof ApiError ? e.code : "unavailable" });
+        if (isExpired(e)) {
+          // The event expired while the page was open: drop the selfie, show the ended page.
+          selfie.current = null;
+          setSharing(false);
+          setEv((cur) => ({ kind: "ended", name: cur.kind === "ok" ? cur.event.name : undefined }));
+          return;
+        }
+        const code = e instanceof ApiError && e.code !== "expired" ? e.code : "unavailable";
+        setPhase({ name: "error", code });
       }
     },
     [slug],
@@ -74,6 +91,7 @@ export default function EventView({ slug }: { slug: string }) {
   if (ev.kind === "loading") return <p role="status">Loading…</p>;
   if (ev.kind === "waking") return <p role="status">Getting things ready…</p>;
   if (ev.kind === "missing") return <EventNotFound />;
+  if (ev.kind === "ended") return <EventEnded name={ev.name} />;
   if (ev.kind === "down")
     return (
       <div className="stack">

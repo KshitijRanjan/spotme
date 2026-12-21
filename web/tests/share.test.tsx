@@ -28,7 +28,7 @@ const URL_ = "http://localhost:3000/e/asha-raj";
 beforeEach(() => {
   vi.clearAllMocks();
   document.body.style.overflow = "";
-  vi.mocked(api.getEvent).mockResolvedValue({ slug: "asha-raj", name: "Asha & Raj" });
+  vi.mocked(api.getEvent).mockResolvedValue({ slug: "asha-raj", name: "Asha & Raj", expiresAt: null });
 });
 afterEach(() => {
   vi.useRealTimers();

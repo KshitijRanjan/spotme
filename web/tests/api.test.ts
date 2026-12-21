@@ -126,7 +126,7 @@ describe("findMe", () => {
 describe("getEvent", () => {
   it("returns the event, or null on 404", async () => {
     configure({ fetchFn: vi.fn().mockResolvedValue(json(200, { slug: "a", name: "A" })) });
-    expect(await getEvent("a")).toEqual({ slug: "a", name: "A" });
+    expect(await getEvent("a")).toEqual({ slug: "a", name: "A", expiresAt: null });
     configure({ fetchFn: vi.fn().mockResolvedValue(json(404, { error: "not_found" })) });
     expect(await getEvent("zz")).toBeNull();
   });
@@ -138,7 +138,7 @@ describe("getEvent", () => {
       .mockResolvedValueOnce(json(200, { slug: "a", name: "A" }));
     configure({ fetchFn: f });
     const onWaking = vi.fn();
-    expect(await getEvent("a", { onWaking })).toEqual({ slug: "a", name: "A" });
+    expect(await getEvent("a", { onWaking })).toEqual({ slug: "a", name: "A", expiresAt: null });
     expect(f).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(2000);
     expect(onWaking).toHaveBeenCalledTimes(1);
