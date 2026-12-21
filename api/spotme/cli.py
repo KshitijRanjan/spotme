@@ -15,6 +15,7 @@ import signal
 import sys
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from spotme import db, repo
 from spotme.config import get_settings
 from spotme.engine import FaceEngine
+from spotme.expiry import RESWEEP_WINDOW, _is_expired
 from spotme.images import ImageError, load_image
 from spotme.storage import R2Storage, Storage, make_thumbnail, missing_r2_settings
 
@@ -187,6 +189,8 @@ def cmd_index(args, pool, engine, storage) -> int:
         event = repo.get_event(conn, args.slug)
     if event is None:
         raise CliError(f"no event with slug {args.slug!r} (create it with `spotme create-event`)")
+    if _is_expired(event, datetime.now(UTC)):
+        raise CliError("Event has ended.")  # before any upload: nothing left behind in R2
     names = photo_names(folder)
     totals: Counter[str] = Counter()
 
@@ -364,9 +368,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "purge-expired",
         help="delete the photos, faces and stored files of every expired event",
-        epilog="Run daily (Cloud Run Job spotme-expire). Prints `purged=N failed=N`; an event "
-        "whose storage delete failed stays un-ended and is retried next run. Exits 1 if any "
-        "event failed.",
+        epilog="Run daily (Cloud Run Job spotme-expire). Prints `purged=N failed=N`. A failed "
+        f"first sweep is retried next run; ended events are re-swept for {RESWEEP_WINDOW.days} "
+        "days. Exits 1 if any event (or re-sweep) failed.",
     ).set_defaults(func=cmd_purge_expired, needs_storage=True)
     return p
 

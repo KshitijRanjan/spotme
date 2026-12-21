@@ -301,21 +301,78 @@ def test_purge_second_sweep_removes_object_uploaded_in_between(conn, pool):
     assert storage.objects == {}
 
 
-def test_purge_counts_a_failed_sweep_as_a_failure(conn, pool):
+def test_failed_second_sweep_is_retried_next_run(conn, pool):
     _event(conn, "old", expires_at=NOW - timedelta(days=1))
 
     class SweepFails(InMemoryStorage):
-        n = 0
+        def __init__(self):
+            super().__init__()
+            self.n = 0
 
         def delete_prefix(self, prefix):
             self.n += 1
-            if self.n == 2:
+            if self.n == 1:  # a late upload lands after the first pass ...
+                super().delete_prefix(prefix)
+                self.put(f"{prefix}orig/late.jpg", b"x", "image/jpeg")
+                return
+            if self.n == 2:  # ... and the sweep that would remove it fails
                 raise RuntimeError("sweep")
             super().delete_prefix(prefix)
 
-    report = expiry.purge_expired_report(pool, SweepFails(), now=NOW)
+    storage = SweepFails()
+    report = expiry.purge_expired_report(pool, storage, now=NOW)
     assert report.purged == [] and report.failed == ["old"]
     assert repo.get_event(conn, "old").ended_at == NOW  # rows are gone, guests see "ended"
+    assert list(storage.objects) == ["events/old/orig/late.jpg"]
+
+    report = expiry.purge_expired_report(pool, storage, now=NOW + timedelta(days=1))
+    assert report.failed == [] and report.purged == [] and report.reswept == ["old"]
+    assert storage.objects == {}
+
+
+def test_importer_cleanup_leftover_is_removed_next_run(conn, pool):
+    """An object left under an ended event's prefix (e.g. failed importer cleanup)."""
+    _event(conn, "gone", ended=True)  # ended an hour before NOW
+    storage = InMemoryStorage()
+    storage.put("events/gone/orig/x.jpg", b"x", "image/jpeg")
+    storage.put("events/other/orig/x.jpg", b"x", "image/jpeg")
+    report = expiry.purge_expired_report(pool, storage, now=NOW)
+    assert report.reswept == ["gone"] and report.failed == []
+    assert list(storage.objects) == ["events/other/orig/x.jpg"]
+
+
+def test_event_ended_8_days_ago_is_not_reswept(conn, pool):
+    eid = _event(conn, "ancient")
+    repo.mark_ended(conn, eid, NOW - timedelta(days=8))
+    storage = RecordingStorage()
+    report = expiry.purge_expired_report(pool, storage, now=NOW)
+    assert storage.calls == [] and report.reswept == []
+
+
+def test_resweep_failure_counts_as_failed_and_does_not_stop_others(conn, pool, caplog):
+    _event(conn, "bad", ended=True)
+    _event(conn, "good", ended=True)
+    new = _event(conn, "new", expires_at=NOW - timedelta(days=1))
+    _photo(conn, new, "new", "a.jpg")
+    storage = RecordingStorage(fail_for={"bad"})
+    with caplog.at_level(logging.INFO, logger="spotme"):
+        report = expiry.purge_expired_report(pool, storage, now=NOW)
+    assert report.purged == ["new"] and report.failed == ["bad"] and report.reswept == ["good"]
+    assert "RuntimeError" in caplog.text and "AKIASECRET" not in caplog.text
+
+
+def test_recently_ended_events_boundary(conn):
+    since = NOW - expiry.RESWEEP_WINDOW
+    for slug, at in (
+        ("at", since),
+        ("before", since - timedelta(microseconds=1)),
+        ("later", NOW),
+        ("mid", since + timedelta(days=1)),
+    ):
+        repo.mark_ended(conn, _event(conn, slug), at)
+    _event(conn, "live", expires_at=NOW - timedelta(days=1))  # expired, not ended
+    assert [e.slug for e in repo.recently_ended_events(conn, since)] == ["at", "mid", "later"]
+    assert expiry.RESWEEP_WINDOW == timedelta(days=7)
 
 
 def test_purge_is_idempotent(conn, pool):
@@ -323,10 +380,12 @@ def test_purge_is_idempotent(conn, pool):
     _photo(conn, eid, "old", "a.jpg")
     storage = RecordingStorage()
     assert expiry.purge_expired(pool, storage, now=NOW) == ["old"]
-    calls = list(storage.calls)
-    assert expiry.purge_expired(pool, storage, now=NOW + timedelta(days=1)) == []
-    assert storage.calls == calls  # nothing touched for an ended event
+    assert storage.calls == ["events/old/", "events/old/"]  # not re-swept in the same run
+    report = expiry.purge_expired_report(pool, storage, now=NOW + timedelta(days=1))
+    assert report.purged == [] and report.failed == [] and report.reswept == ["old"]
+    assert storage.calls[2:] == ["events/old/"]  # only the cheap re-sweep, nothing else
     assert repo.get_event(conn, "old").ended_at == NOW  # first end time kept
+    assert _count(conn, "photos", eid) == 0
 
 
 def test_purge_is_a_no_op_for_future_events(conn, pool):
@@ -389,6 +448,18 @@ def test_cli_purge_expired_exit_1_when_an_event_failed(conn, pool, capsys):
     rc = main(["purge-expired"], pool=pool, storage=RecordingStorage(fail_for={"bad"}))
     assert rc == 1
     assert "purged=1 failed=1" in capsys.readouterr().out
+
+
+def test_cli_index_into_ended_event_fails_before_any_upload(conn, pool, tmp_path, capsys):
+    for slug, kw in (("ended", {"ended": True}), ("expired", {"expires_at": PAST})):
+        _event(conn, slug, **kw)
+        Image.new("RGB", (64, 48)).save(tmp_path / "a.jpg", "JPEG")
+        storage = InMemoryStorage()
+        engine = FakeEngine({(64, 48): [FaceEmbedding(seeded_vector(1), 100.0)]})
+        rc = main(["index", slug, str(tmp_path)], pool=pool, storage=storage, engine=engine)
+        assert rc == 1
+        assert "Event has ended." in capsys.readouterr().err
+        assert storage.put_calls == [] and engine.calls == 0
 
 
 def test_cli_purge_expired_does_not_build_the_face_engine(conn, pool, monkeypatch):

@@ -196,6 +196,16 @@ def expired_events(conn: psycopg.Connection, now: datetime) -> list[Event]:
     return [_event(r) for r in rows]
 
 
+def recently_ended_events(conn: psycopg.Connection, since: datetime) -> list[Event]:
+    """Events whose ended_at is set and >= since (oldest end first)."""
+    rows = conn.execute(
+        f"SELECT {_EVENT_COLS} FROM events "
+        "WHERE ended_at IS NOT NULL AND ended_at >= %s ORDER BY ended_at, slug",
+        (since,),
+    ).fetchall()
+    return [_event(r) for r in rows]
+
+
 def mark_ended(conn: psycopg.Connection, event_id: UUID, now: datetime) -> None:
     with conn.transaction():
         conn.execute(
