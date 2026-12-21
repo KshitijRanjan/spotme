@@ -38,3 +38,8 @@ nohup.out
 # Face model weights (download with: python -m spotme.engine.onnx_engine)
 api/models/*.onnx
 api/models/*.part
+
+# e2e artifacts
+.e2e-photos/
+web/test-results/
+web/playwright-report/
