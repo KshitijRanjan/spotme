@@ -56,7 +56,7 @@ export default function EventForm({ busy, error, onSubmit }: Props) {
           className={styles.input}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          maxLength={200}
+          maxLength={120}
           autoComplete="off"
           required
           aria-invalid={!!errors.name}

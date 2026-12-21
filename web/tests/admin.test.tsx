@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AdminApp from "@/components/admin/AdminApp";
@@ -84,7 +84,8 @@ describe("create form", () => {
     await user.click(screen.getByRole("button", { name: /create event/i }));
     expect(screen.getByText("Enter an event name.")).toBeInTheDocument();
     expect(screen.getByText("Paste the Google Drive folder link.")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Event name"), "x".repeat(121));
+    expect(screen.getByLabelText("Event name")).toHaveAttribute("maxlength", "120");
+    fireEvent.change(screen.getByLabelText("Event name"), { target: { value: "x".repeat(121) } });
     await user.type(screen.getByLabelText("Google Drive folder link"), "https://example.com/foo");
     await user.clear(screen.getByLabelText("Expires in (days)"));
     await user.type(screen.getByLabelText("Expires in (days)"), "400");

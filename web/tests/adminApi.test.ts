@@ -37,6 +37,7 @@ describe("adminApi requests", () => {
     expect(init.headers["Content-Type"]).toBe("application/json");
     expect(init.credentials).toBe("same-origin");
     expect(init.cache).toBe("no-store");
+    expect(init.redirect).toBe("manual");
     expect(path).not.toContain("?");
   });
 
@@ -157,5 +158,24 @@ describe("static export hygiene", () => {
     };
     walk(out);
     expect(hits).toEqual([]);
+  });
+});
+
+describe("adminApi expired Access session", () => {
+  it("maps an opaque redirect to forbidden", async () => {
+    const opaque = { type: "opaqueredirect", status: 0, ok: false } as unknown as Response;
+    configureAdmin({ fetchFn: vi.fn().mockResolvedValue(opaque) });
+    await expect(listEvents()).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("maps a status 0 response to forbidden", async () => {
+    const zero = { type: "basic", status: 0, ok: false } as unknown as Response;
+    configureAdmin({ fetchFn: vi.fn().mockResolvedValue(zero) });
+    await expect(syncEvent("a")).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("keeps unavailable for an ordinary network failure", async () => {
+    configureAdmin({ fetchFn: vi.fn().mockRejectedValue(new TypeError("Failed to fetch")) });
+    await expect(listEvents()).rejects.toMatchObject({ code: "unavailable" });
   });
 });

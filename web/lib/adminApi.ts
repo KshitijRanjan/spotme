@@ -80,8 +80,12 @@ async function call(path: string, init: RequestInit = {}, signal?: AbortSignal):
       headers,
       credentials: "same-origin",
       cache: "no-store",
+      // An expired Access session answers with a redirect to the Access login (another origin):
+      // following it fails opaquely. Surface it instead as "not signed in".
+      redirect: "manual",
       signal: ctrl.signal,
     });
+    if (res.type === "opaqueredirect" || res.status === 0) throw new AdminApiError("forbidden");
     if (res.ok) return res;
     throw await toError(res);
   } catch (e) {
