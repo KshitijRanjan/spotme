@@ -73,7 +73,7 @@ One-time cloud setup, Cloud Scheduler and verification: **[docs/admin-setup.md](
 | Variable | Where | Meaning |
 |---|---|---|
 | `ADMIN_SECRET` | service, from Secret Manager `spotme-admin-secret` | shared secret for the admin API (>= 32 chars, else admin is disabled); same value as the `spotme-admin` Worker secret |
-| `CLOUD_RUN_IMPORT_JOB` | service env | full name `projects/wedding-management-480322/locations/europe-west3/jobs/spotme-import`; the API starts it with args overrides |
+| `CLOUD_RUN_IMPORT_JOB` | service env | full name `projects/wedding-management-480322/locations/europe-west3/jobs/spotme-import`; the API starts it with args overrides; set only when both `spotme-admin-secret` and `spotme-drive-api-key` exist |
 | `DRIVE_API_KEY` | Job `spotme-import`, from `spotme-drive-api-key` | Google Drive API key (restricted to the Drive API) |
 
 Cloud Run Jobs, deployed by `deploy-api.yml` with the service image: `spotme-import` (Drive import, 6 h, no retries,

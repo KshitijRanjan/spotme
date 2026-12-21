@@ -94,33 +94,44 @@ jobs:
       - name: Detect optional admin/Drive secrets
         # Safety: this runs on every merge to main. The admin/import wiring is added only once
         # the owner has created the secrets (docs/admin-setup.md); until then the service is
-        # deployed exactly as before. A failed describe (not found / no access) means "not set up".
+        # deployed exactly as before. Only a recognised not-found / permission-denied answer means
+        # "not set up"; any other failure (network, 5xx, auth) fails the job so a transient error
+        # can never silently strip admin from a configured service. --format=value(name) prints
+        # only the secret name, never a value.
         id: optional
         run: |
-          if gcloud secrets describe spotme-admin-secret --project "$PROJECT_ID" >/dev/null 2>&1; then
-            echo "admin=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "admin=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Secret spotme-admin-secret not found: deploying the service WITHOUT ADMIN_SECRET / CLOUD_RUN_IMPORT_JOB (admin API stays disabled). See docs/admin-setup.md."
-          fi
-          if gcloud secrets describe spotme-drive-api-key --project "$PROJECT_ID" >/dev/null 2>&1; then
-            echo "drive=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "drive=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Secret spotme-drive-api-key not found: Cloud Run Jobs spotme-import and spotme-expire will NOT be deployed. See docs/admin-setup.md."
-          fi
+          check() { # $1 secret name, $2 output key
+            if err=$(gcloud secrets describe "$1" --project "$PROJECT_ID" --format='value(name)' 2>&1 >/dev/null); then
+              echo "$2=true" >> "$GITHUB_OUTPUT"
+            elif grep -qE 'NOT_FOUND|was not found' <<<"$err"; then
+              echo "$2=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::$1 not set up yet: skipping its wiring (see docs/admin-setup.md)."
+            elif grep -q 'PERMISSION_DENIED' <<<"$err"; then
+              echo "$2=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::Permission denied reading $1: treating it as not set up. This also happens if the deployer's roles/secretmanager.viewer binding was revoked (docs/admin-setup.md step 4a), in which case an already-configured service loses its wiring on this deploy."
+            else
+              echo "::error::could not check secret $1: $err"
+              exit 1
+            fi
+          }
+          check spotme-admin-secret admin
+          check spotme-drive-api-key drive
 
       - name: Deploy to Cloud Run
         # Custom env-var delimiter "|" (gcloud ^|^ syntax) because ALLOWED_ORIGINS may contain commas.
         # --set-env-vars / --set-secrets REPLACE the whole set, so the full list is always built here.
         env:
           ADMIN_ENABLED: ${{ steps.optional.outputs.admin }}
+          DRIVE_ENABLED: ${{ steps.optional.outputs.drive }}
         run: |
           env_vars="^|^SPOTME_ENGINE=onnx|TRUST_PROXY=1|RATE_LIMIT=${RATE_LIMIT}|ALLOWED_ORIGINS=${ALLOWED_ORIGINS}|R2_ENDPOINT_URL=${R2_ENDPOINT_URL}|R2_BUCKET=${R2_BUCKET}|PUBLIC_BASE_URL=${PUBLIC_BASE_URL}"
           secrets="DATABASE_URL=spotme-database-url:latest,R2_ACCESS_KEY_ID=spotme-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=spotme-r2-secret-access-key:latest"
           if [ "$ADMIN_ENABLED" = "true" ]; then
-            env_vars="${env_vars}|CLOUD_RUN_IMPORT_JOB=projects/${PROJECT_ID}/locations/${REGION}/jobs/spotme-import"
             secrets="${secrets},ADMIN_SECRET=spotme-admin-secret:latest"
+          fi
+          # the import Job is only deployed when the Drive key exists, so point at it only then
+          if [ "$ADMIN_ENABLED" = "true" ] && [ "$DRIVE_ENABLED" = "true" ]; then
+            env_vars="${env_vars}|CLOUD_RUN_IMPORT_JOB=projects/${PROJECT_ID}/locations/${REGION}/jobs/spotme-import"
           fi
           gcloud run deploy "$SERVICE" \
             --project "$PROJECT_ID" \
