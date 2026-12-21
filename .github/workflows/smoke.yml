@@ -1,0 +1,41 @@
+name: smoke
+
+# Weekly check of the DEPLOYED API. Needs repository variables (Settings > Secrets and
+# variables > Actions > Variables): SMOKE_API_URL (no trailing slash) and SMOKE_EVENT_SLUG.
+# A failed scheduled run emails the repository owner.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      API_URL: ${{ vars.SMOKE_API_URL }}
+      EVENT_SLUG: ${{ vars.SMOKE_EVENT_SLUG }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check configuration
+        run: |
+          [ -n "$API_URL" ] && [ -n "$EVENT_SLUG" ] || { echo "Set repo variables SMOKE_API_URL and SMOKE_EVENT_SLUG"; exit 1; }
+      - name: Wait for the API (cold start)
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "${API_URL%/}/health" || true)
+            echo "attempt $i: /health -> $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          echo "API did not become healthy"; exit 1
+      - name: Find-me with the fixture selfie
+        run: |
+          code=$(curl -s -o resp.json -w '%{http_code}' --max-time 90 \
+            -F "file=@api/tests/fixtures/faces/obama_2012.jpg;type=image/jpeg" \
+            "${API_URL%/}/events/${EVENT_SLUG}/find-me")
+          echo "find-me -> HTTP $code"
+          [ "$code" = "200" ] || { cat resp.json; exit 1; }
+          n=$(jq '.photos | length' resp.json)
+          echo "photos returned: $n"
+          [ "$n" -ge 1 ] || { echo "expected at least one photo"; exit 1; }
