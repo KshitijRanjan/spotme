@@ -198,8 +198,19 @@ it only reads event data and returns public R2 URLs.
 
 Procedure: make sure no instance is warm (no traffic for ~15 min, or deploy a new revision), then
 `time curl -s -o /dev/null -w '%{http_code}\n' --retry 10 --retry-delay 2 --retry-all-errors https://<service-url>/health`
-— or read the revision's "Container startup latency" in Cloud Run metrics. The first requests may
-answer 503 + `Retry-After: 5` while the model loads; the web app's warm-up call plus one retry hides it.
+— or read the revision's "Container startup latency" in Cloud Run metrics.
+
+The face model loads synchronously while the app is created, before uvicorn opens the port. Cloud
+Run's default TCP startup probe therefore waits for the model, with startup CPU boost (`--cpu-boost`)
+active, so startup takes a few seconds and requests queue at the front end instead of getting a
+loading 503. (An earlier build loaded the model in a background thread; with request-based CPU
+throttling that thread was starved and `/health` answered 503 for ~2 min after start.) No custom
+`--startup-probe` is needed: the default TCP probe on port 8080 is enough because the port only opens
+once the model is ready. `--no-cpu-throttling` is deliberately NOT used (it bills CPU for idle time).
+If the weights fail to load, the process exits non-zero (`face model failed to load` in the logs) and
+Cloud Run marks the revision failed; the previous revision keeps serving. `/health` still returns
+503 + `Retry-After: 5` if the database is unreachable, and the web app's warm-up call plus one
+automatic retry remains the safety net.
 
 | Date | Revision | Cold start to `/health` 200 (s) | Notes |
 |---|---|---|---|

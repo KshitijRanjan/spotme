@@ -42,15 +42,14 @@ def _build_engine() -> FaceEngine:
     from spotme.engine.onnx_engine import OnnxEngine  # only place that imports ONNX code
 
     engine = OnnxEngine(Path(os.environ.get("SPOTME_MODEL_DIR") or DEFAULT_MODEL_DIR))
-
-    def _load() -> None:
-        try:
-            engine.load()
-        except Exception:
-            log.exception("face model failed to load")
-
-    # Load in the background so the process answers /health 503 instead of hanging.
-    threading.Thread(target=_load, name="model-loader", daemon=True).start()
+    # Load synchronously: `app` is built when uvicorn imports it, before it binds the port, so
+    # Cloud Run's startup probe (with startup CPU boost) waits for the model. A background
+    # thread was starved by request-based CPU throttling. A load failure exits the process.
+    try:
+        engine.load()
+    except Exception:
+        log.exception("face model failed to load")
+        raise
     return engine
 
 
