@@ -74,3 +74,16 @@ def add_photo(
                     [(photo_id, event_id, lit) for lit in literals],
                 )
     return photo_id
+
+
+def photo_exists(conn: psycopg.Connection, event_id: UUID, key: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM photos WHERE event_id = %s AND key = %s", (event_id, key)
+    ).fetchone()
+    return row is not None
+
+
+def photo_count(conn: psycopg.Connection, event_id: UUID) -> int:
+    return conn.execute("SELECT count(*) FROM photos WHERE event_id = %s", (event_id,)).fetchone()[
+        0
+    ]
