@@ -24,3 +24,32 @@ def conn():
         finally:
             c.execute("RESET search_path")
             c.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+@pytest.fixture
+def pool(conn):
+    """Connection pool bound to the same isolated schema as `conn`.
+
+    Every pooled connection runs `SET search_path` to the per-test schema in `configure`
+    (and registers the vector type), so code using `pool.connection()` sees the rows the
+    test inserted through `conn` (autocommit, so already visible). The schema is dropped by
+    the `conn` fixture afterwards; the pool is closed first.
+    """
+    from pgvector.psycopg import register_vector
+    from psycopg_pool import ConnectionPool
+
+    schema = conn.execute("SELECT current_schema()").fetchone()[0]
+
+    def configure(c):
+        c.execute(f'SET search_path TO "{schema}", public')
+        register_vector(c)
+        c.commit()
+
+    p = ConnectionPool(
+        os.environ["TEST_DATABASE_URL"], min_size=1, max_size=4, configure=configure, open=True
+    )
+    p.wait(timeout=10)
+    try:
+        yield p
+    finally:
+        p.close()
