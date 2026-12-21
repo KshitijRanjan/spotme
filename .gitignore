@@ -33,3 +33,4 @@ metadata.db
 .idea/
 .claude/
 nohup.out
+.superpowers/
