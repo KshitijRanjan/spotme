@@ -9,6 +9,8 @@ dependencies = [
     "pgvector==0.5.1",
     "numpy==2.4.6",
     "python-dotenv==1.2.4",
+    "onnxruntime==1.32.0",
+    "pillow==13.0.0",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +29,9 @@ include = ["spotme*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "model: needs downloaded face model weights in api/models (skipped when absent)",
+]
 
 [tool.ruff]
 line-length = 100
