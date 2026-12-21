@@ -1,0 +1,76 @@
+/* SpotMe theme: warm paper, terracotta accent, serif headings. Fonts are self-hosted (OFL, see public/fonts/LICENSES.md). */
+@font-face {
+  font-family: "Newsreader";
+  src: url("/fonts/newsreader-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+/* Metric-adjusted local fallbacks keep layout shift small while the web fonts swap in. */
+@font-face {
+  font-family: "Newsreader Fallback";
+  src: local("Georgia");
+  size-adjust: 96%;
+  ascent-override: 92%;
+  descent-override: 28%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
+:root {
+  --bg: #faf9f5;
+  --surface: #ffffff;
+  --ink: #1f1e1d;
+  --muted: #6b6a68;
+  --accent: #c96442; /* fills, rings, progress: not for small text (3.9:1 on white) */
+  --accent-hover: #b5563a; /* 4.8:1 with white: used for primary button fill and accent text */
+  --accent-pressed: #a14a31;
+  --line: #e8e6dc;
+  --radius: 14px;
+  --font-serif: "Newsreader", "Newsreader Fallback", Georgia, serif;
+  --font-sans: "Inter", "Inter Fallback", system-ui, sans-serif;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur: 240ms;
+  --shadow-float: 0 12px 40px rgba(31, 30, 29, 0.18);
+}
+
+/* Buttons */
+.btn {
+  display: flex; align-items: center; justify-content: center; min-height: 52px; padding: 12px 24px;
+  border: 1px solid transparent; border-radius: 999px; font: inherit; font-weight: 600; cursor: pointer;
+  position: relative; text-decoration: none;
+  transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.btn:active:not(:disabled) { transform: scale(0.98); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary { background: var(--accent-hover); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-pressed); }
+.btn-secondary { background: var(--surface); color: var(--ink); border-color: var(--line); }
+.btn-secondary:hover:not(:disabled) { border-color: var(--ink); }
+
+/* Cards and motion */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+.fade-up { animation: fade-up var(--dur) var(--ease) both; }
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes soft-pulse { 50% { opacity: 0.55; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

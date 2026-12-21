@@ -99,7 +99,7 @@ test("works at a 375x812 mobile viewport without horizontal scroll", async ({ pa
 test("PWA manifest and icons are served and linked", async ({ page, request }) => {
   await page.goto(`/e/${SLUG}`);
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#fbf6ef");
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#faf9f5");
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveCount(1);
   const res = await request.get("/manifest.webmanifest");
   expect(res.ok()).toBe(true);

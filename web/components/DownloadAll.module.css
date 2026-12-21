@@ -1,8 +1,8 @@
 .root { display: flex; flex-direction: column; gap: 8px; flex: 1 1 100%; }
 .progress { display: flex; flex-direction: column; gap: 6px; }
 .progress p { margin: 0; color: var(--muted); font-size: 0.95rem; }
-.track { height: 10px; border-radius: 5px; background: #efe6da; overflow: hidden; }
+.track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
 .fill { height: 100%; background: var(--accent); transition: width 0.15s linear; }
-.error { margin: 0; color: #a02b1c; }
+.error { margin: 0; color: #9b2c1c; }
 .note { margin: 0; font-size: 0.95rem; color: var(--muted); }
 .note:empty { display: none; }
