@@ -100,6 +100,7 @@ _ARCFACE_TEMPLATE = np.array(
 )
 
 _DET_SIZE = 640
+_TILE_OVERLAP = 160  # px between neighbouring detection tiles (larger than a small face)
 _STRIDES = (8, 16, 32)
 
 
@@ -147,11 +148,15 @@ class OnnxEngine:
         score_threshold: float = 0.7,
         nms_threshold: float = 0.3,
         min_face_px: float = 20.0,
+        det_max_side: int = _DET_SIZE,
     ) -> None:
         self.model_dir = Path(model_dir)
         self.score_threshold = score_threshold
         self.nms_threshold = nms_threshold
         self.min_face_px = min_face_px
+        # <= 640: whole image downscaled into one tile (selfies). > 640: tiled detection at
+        # up to this longest side (bulk indexing of group photos).
+        self.det_max_side = det_max_side
         self.ready = False
         self._det = None
         self._rec = None
@@ -178,13 +183,13 @@ class OnnxEngine:
 
     # -- detection ------------------------------------------------------------
 
-    def _detect(self, image: Image.Image) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Returns (boxes[N,4] x1y1x2y2, landmarks[N,5,2], scores[N]) in original pixels."""
-        w, h = image.size
-        scale = _DET_SIZE / max(w, h)
-        nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+    def _detect_tile(self, tile: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Run the (fixed 640x640) detector on an HxWx3 RGB float tile with H, W <= 640.
+
+        Returns (boxes[N,4] x1y1x2y2, landmarks[N,5,2], scores[N]) in tile pixels, pre-NMS.
+        """
         canvas = np.zeros((_DET_SIZE, _DET_SIZE, 3), dtype=np.float32)
-        canvas[:nh, :nw] = np.asarray(image.resize((nw, nh), Image.BILINEAR), dtype=np.float32)
+        canvas[: tile.shape[0], : tile.shape[1]] = tile
         blob = canvas[:, :, ::-1].transpose(2, 0, 1)[None].copy()  # RGB -> BGR, NCHW, 0..255
         outs = dict(
             zip(
@@ -215,6 +220,41 @@ class OnnxEngine:
             all_boxes.append(boxes)
             all_kps.append(kps)
             all_scores.append(score[idx])
+        if not all_boxes:
+            return np.zeros((0, 4)), np.zeros((0, 5, 2)), np.zeros(0)
+        return np.concatenate(all_boxes), np.concatenate(all_kps), np.concatenate(all_scores)
+
+    def _detect(self, image: Image.Image) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Returns (boxes[N,4] x1y1x2y2, landmarks[N,5,2], scores[N]) in original pixels.
+
+        The detector input is fixed at 640x640. With `det_max_side == 640` the whole image is
+        resized into one tile. With a larger `det_max_side` the image is resized so its longest
+        side is at most that value and scanned with overlapping 640px tiles, so small faces in
+        large group photos keep their resolution.
+        """
+        w, h = image.size
+        if self.det_max_side <= _DET_SIZE:
+            scale = _DET_SIZE / max(w, h)
+        else:
+            scale = min(1.0, self.det_max_side / max(w, h))
+        nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+        arr = np.asarray(image.resize((nw, nh), Image.BILINEAR), dtype=np.float32)
+
+        step = _DET_SIZE - _TILE_OVERLAP
+        xs = [0] if nw <= _DET_SIZE else sorted({*range(0, nw - _DET_SIZE, step), nw - _DET_SIZE})
+        ys = [0] if nh <= _DET_SIZE else sorted({*range(0, nh - _DET_SIZE, step), nh - _DET_SIZE})
+
+        all_boxes, all_kps, all_scores = [], [], []
+        for y0 in ys:
+            for x0 in xs:
+                tile = arr[y0 : y0 + _DET_SIZE, x0 : x0 + _DET_SIZE]
+                boxes, kps, scores = self._detect_tile(tile)
+                if len(boxes) == 0:
+                    continue
+                off = np.array([x0, y0, x0, y0], dtype=np.float64)
+                all_boxes.append(boxes + off)
+                all_kps.append(kps + off[:2])
+                all_scores.append(scores)
         if not all_boxes:
             return np.zeros((0, 4)), np.zeros((0, 5, 2)), np.zeros(0)
         boxes = np.concatenate(all_boxes) / scale

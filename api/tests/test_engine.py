@@ -165,3 +165,32 @@ def test_download_models_verifies_sha256(tmp_path, monkeypatch):
         oe.download_models(out)
     assert not (out / "bad.onnx").exists()
     assert not list(out.glob("*.part"))
+
+
+@pytest.mark.model
+@needs_model
+def test_onnx_larger_det_max_side_finds_small_face_in_big_group_photo():
+    face = _fixture("obama_2012.jpg").resize((140, 175))
+    canvas = Image.new("RGB", (2560, 1920), (90, 110, 100))
+    canvas.paste(face, (1900, 1300))
+    default = OnnxEngine(MODEL_DIR)
+    default.load()
+    wide = OnnxEngine(MODEL_DIR, det_max_side=1280)
+    wide.load()
+    assert default.det_max_side == 640
+    assert default.embed_faces(canvas) == []  # face shrinks to ~35px at 640
+    found = wide.embed_faces(canvas)
+    assert len(found) == 1
+    solo = default.embed_faces(_fixture("obama_2012.jpg"))[0].vector
+    assert float(found[0].vector @ solo) > 0.5
+
+
+@pytest.mark.model
+@needs_model
+def test_onnx_tiled_detection_matches_default_on_small_images(onnx_engine):
+    img = _fixture("biden_2021.jpg")
+    wide = OnnxEngine(MODEL_DIR, det_max_side=1280)
+    wide.load()
+    a = onnx_engine.embed_faces(img)[0].vector
+    b = wide.embed_faces(img)[0].vector
+    assert float(a @ b) > 0.8
