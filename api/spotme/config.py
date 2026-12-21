@@ -1,0 +1,36 @@
+import os
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    allowed_origins: list[str]
+    rate_limit: str
+    match_threshold: float  # provisional; calibrated in scripts/calibrate.py
+    r2_endpoint_url: str
+    r2_access_key_id: str
+    r2_secret_access_key: str
+    r2_bucket: str
+    public_base_url: str
+
+
+def get_settings() -> Settings:
+    """Read settings from the environment on every call (no caching)."""
+    env = os.environ
+    origins = [o.strip() for o in env.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+    return Settings(
+        database_url=env.get("DATABASE_URL", ""),
+        allowed_origins=origins,
+        rate_limit=env.get("RATE_LIMIT", "10/minute"),
+        match_threshold=float(env.get("MATCH_THRESHOLD", "0.4")),
+        r2_endpoint_url=env.get("R2_ENDPOINT_URL", ""),
+        r2_access_key_id=env.get("R2_ACCESS_KEY_ID", ""),
+        r2_secret_access_key=env.get("R2_SECRET_ACCESS_KEY", ""),
+        r2_bucket=env.get("R2_BUCKET", ""),
+        public_base_url=env.get("PUBLIC_BASE_URL", ""),
+    )
