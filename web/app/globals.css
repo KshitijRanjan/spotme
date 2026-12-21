@@ -20,3 +20,4 @@ p { margin: 0; }
 .scanning { padding: 24px 16px; background: #fff; border-radius: 18px; text-align: center; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.6; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+.state-heading { font-size: 1.5rem; line-height: 1.2; margin: 0; }

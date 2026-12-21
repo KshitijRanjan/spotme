@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, findMe, getEvent, warmUp, type ApiErrorCode, type EventInfo, type Photo } from "@/lib/api";
 import EventNotFound from "./EventNotFound";
 import Camera from "./Camera";
-import ErrorPlaceholder from "./ErrorPlaceholder";
-import ResultsPlaceholder from "./ResultsPlaceholder";
+import ResultsGrid from "./ResultsGrid";
+import { ErrorState } from "./states";
 
 type Phase =
   | { name: "idle" }
@@ -20,6 +20,15 @@ export default function EventView({ slug }: { slug: string }) {
   const [ev, setEv] = useState<EventState>({ kind: "loading" });
   const [phase, setPhase] = useState<Phase>({ name: "idle" });
   const [attempt, setAttempt] = useState(0);
+  // Selfie lives only in memory: never persisted, dropped on retake/unmount.
+  const selfie = useRef<Blob | null>(null);
+
+  useEffect(
+    () => () => {
+      selfie.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     void warmUp();
@@ -37,6 +46,7 @@ export default function EventView({ slug }: { slug: string }) {
 
   const onCapture = useCallback(
     async (blob: Blob) => {
+      selfie.current = blob;
       setPhase({ name: "scanning" });
       try {
         setPhase({ name: "results", photos: await findMe(slug, blob) });
@@ -46,7 +56,14 @@ export default function EventView({ slug }: { slug: string }) {
     },
     [slug],
   );
-  const retake = useCallback(() => setPhase({ name: "camera" }), []);
+  const retake = useCallback(() => {
+    selfie.current = null;
+    setPhase({ name: "camera" });
+  }, []);
+  const retry = useCallback(() => {
+    if (selfie.current) void onCapture(selfie.current);
+    else retake();
+  }, [onCapture, retake]);
 
   if (ev.kind === "loading") return <p role="status">Loading…</p>;
   if (ev.kind === "waking") return <p role="status">Getting things ready…</p>;
@@ -56,7 +73,10 @@ export default function EventView({ slug }: { slug: string }) {
       <div className="stack">
         <h1>We&apos;re having trouble connecting</h1>
         <p>Please check your connection and try again.</p>
-        <button type="button" className="btn btn-primary" onClick={() => setAttempt((n) => n + 1)}>
+        <button type="button" className="btn btn-primary" onClick={() => {
+            setEv({ kind: "loading" });
+            setAttempt((n) => n + 1);
+          }}>
           Try again
         </button>
       </div>
@@ -80,8 +100,8 @@ export default function EventView({ slug }: { slug: string }) {
             Scanning the gallery — this usually takes a few seconds…
           </p>
         )}
-        {phase.name === "results" && <ResultsPlaceholder photos={phase.photos} onRetake={retake} />}
-        {phase.name === "error" && <ErrorPlaceholder code={phase.code} onRetake={retake} />}
+        {phase.name === "results" && <ResultsGrid photos={phase.photos} onRetake={retake} />}
+        {phase.name === "error" && <ErrorState code={phase.code} onRetake={retake} onRetry={retry} />}
       </div>
       <p className="privacy">Your selfie is processed instantly and never stored.</p>
     </div>
