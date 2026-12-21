@@ -140,6 +140,12 @@ jobs:
             sleep 1
           done
           echo "::error::onnx engine not ready within 90 s"; exit 1
+      - name: CLI entrypoints used by the Cloud Run Jobs run in the image
+        # The image has no `spotme` console script (only PYTHONPATH=/app); the Jobs use
+        # `python -m spotme.cli` as --command, so smoke-test exactly that invocation.
+        run: |
+          docker run --rm "$IMAGE" python -m spotme.cli import-drive --help
+          docker run --rm "$IMAGE" python -m spotme.cli purge-expired --help
       - name: Container logs
         if: always()
         run: |

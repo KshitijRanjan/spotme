@@ -91,9 +91,37 @@ jobs:
           cache-from: type=gha,scope=spotme-api
           cache-to: type=gha,scope=spotme-api,mode=max
 
+      - name: Detect optional admin/Drive secrets
+        # Safety: this runs on every merge to main. The admin/import wiring is added only once
+        # the owner has created the secrets (docs/admin-setup.md); until then the service is
+        # deployed exactly as before. A failed describe (not found / no access) means "not set up".
+        id: optional
+        run: |
+          if gcloud secrets describe spotme-admin-secret --project "$PROJECT_ID" >/dev/null 2>&1; then
+            echo "admin=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "admin=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Secret spotme-admin-secret not found: deploying the service WITHOUT ADMIN_SECRET / CLOUD_RUN_IMPORT_JOB (admin API stays disabled). See docs/admin-setup.md."
+          fi
+          if gcloud secrets describe spotme-drive-api-key --project "$PROJECT_ID" >/dev/null 2>&1; then
+            echo "drive=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "drive=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Secret spotme-drive-api-key not found: Cloud Run Jobs spotme-import and spotme-expire will NOT be deployed. See docs/admin-setup.md."
+          fi
+
       - name: Deploy to Cloud Run
         # Custom env-var delimiter "|" (gcloud ^|^ syntax) because ALLOWED_ORIGINS may contain commas.
+        # --set-env-vars / --set-secrets REPLACE the whole set, so the full list is always built here.
+        env:
+          ADMIN_ENABLED: ${{ steps.optional.outputs.admin }}
         run: |
+          env_vars="^|^SPOTME_ENGINE=onnx|TRUST_PROXY=1|RATE_LIMIT=${RATE_LIMIT}|ALLOWED_ORIGINS=${ALLOWED_ORIGINS}|R2_ENDPOINT_URL=${R2_ENDPOINT_URL}|R2_BUCKET=${R2_BUCKET}|PUBLIC_BASE_URL=${PUBLIC_BASE_URL}"
+          secrets="DATABASE_URL=spotme-database-url:latest,R2_ACCESS_KEY_ID=spotme-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=spotme-r2-secret-access-key:latest"
+          if [ "$ADMIN_ENABLED" = "true" ]; then
+            env_vars="${env_vars}|CLOUD_RUN_IMPORT_JOB=projects/${PROJECT_ID}/locations/${REGION}/jobs/spotme-import"
+            secrets="${secrets},ADMIN_SECRET=spotme-admin-secret:latest"
+          fi
           gcloud run deploy "$SERVICE" \
             --project "$PROJECT_ID" \
             --region "$REGION" \
@@ -108,8 +136,8 @@ jobs:
             --timeout 60 \
             --port 8080 \
             --allow-unauthenticated \
-            --set-env-vars "^|^SPOTME_ENGINE=onnx|TRUST_PROXY=1|RATE_LIMIT=${RATE_LIMIT}|ALLOWED_ORIGINS=${ALLOWED_ORIGINS}|R2_ENDPOINT_URL=${R2_ENDPOINT_URL}|R2_BUCKET=${R2_BUCKET}|PUBLIC_BASE_URL=${PUBLIC_BASE_URL}" \
-            --set-secrets "DATABASE_URL=spotme-database-url:latest,R2_ACCESS_KEY_ID=spotme-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=spotme-r2-secret-access-key:latest" \
+            --set-env-vars "$env_vars" \
+            --set-secrets "$secrets" \
             --quiet
 
       - name: Post-deploy health check
@@ -124,3 +152,47 @@ jobs:
           done
           echo "::error::$url/health did not return 200 after 6 attempts"
           exit 1
+
+      - name: Deploy Cloud Run Jobs (import + expiry)
+        # Same image tag as the service. `gcloud run jobs deploy` creates or updates. The container
+        # has no `spotme` console script, so the CLI is started as `python -m spotme.cli`
+        # (--command); per-execution overrides replace --args only (import-drive <slug> --job-id <id>).
+        # Failures here fail the workflow; only the "secret not set up yet" case skips.
+        if: steps.optional.outputs.drive == 'true'
+        run: |
+          plain="^|^R2_ENDPOINT_URL=${R2_ENDPOINT_URL}|R2_BUCKET=${R2_BUCKET}|PUBLIC_BASE_URL=${PUBLIC_BASE_URL}"
+          r2_secrets="DATABASE_URL=spotme-database-url:latest,R2_ACCESS_KEY_ID=spotme-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=spotme-r2-secret-access-key:latest"
+
+          gcloud run jobs deploy spotme-import \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$IMAGE:$GITHUB_SHA" \
+            --service-account "$RUNTIME_SA" \
+            --command "python,-m,spotme.cli" \
+            --args=--help \
+            --cpu 2 \
+            --memory 2Gi \
+            --task-timeout 21600s \
+            --max-retries 0 \
+            --tasks 1 \
+            --parallelism 1 \
+            --set-env-vars "${plain}|SPOTME_ENGINE=onnx" \
+            --set-secrets "${r2_secrets},DRIVE_API_KEY=spotme-drive-api-key:latest" \
+            --quiet
+
+          gcloud run jobs deploy spotme-expire \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$IMAGE:$GITHUB_SHA" \
+            --service-account "$RUNTIME_SA" \
+            --command "python,-m,spotme.cli" \
+            --args "purge-expired" \
+            --cpu 1 \
+            --memory 1Gi \
+            --task-timeout 1800s \
+            --max-retries 1 \
+            --tasks 1 \
+            --parallelism 1 \
+            --set-env-vars "$plain" \
+            --set-secrets "$r2_secrets" \
+            --quiet
