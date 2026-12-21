@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -33,6 +33,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, "share");
+  Reflect.deleteProperty(navigator, "clipboard");
+  Reflect.deleteProperty(document, "execCommand");
 });
 
 describe("qr helpers", () => {
@@ -76,6 +78,45 @@ describe("qr helpers", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:svg");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("qrPngBlob svg sizing", () => {
+  async function run(size?: number) {
+    const actual = await vi.importActual<typeof import("@/lib/qr")>("@/lib/qr");
+    let svgBlob: Blob | undefined;
+    const drawn: unknown[][] = [];
+    const ctx = { fillRect: () => {}, drawImage: (...a: unknown[]) => drawn.push(a), fillStyle: "" };
+    const canvas = { width: 0, height: 0, getContext: () => ctx, toBlob: (cb: (b: Blob | null) => void) => cb(new Blob(["p"])) };
+    const realCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((t: string) => (t === "canvas" ? (canvas as unknown as HTMLElement) : realCreate(t)));
+    class FakeImage {
+      onload: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+    URL.createObjectURL = vi.fn((b: Blob) => ((svgBlob = b), "blob:svg"));
+    URL.revokeObjectURL = vi.fn();
+    const svg = await qr.qrSvg(URL_);
+    await actual.qrPngBlob(svg, size);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    return { text: await svgBlob!.text(), drawn };
+  }
+
+  it("gives the svg explicit width/height (iOS Safari) and draws with explicit dims", async () => {
+    const { text, drawn } = await run();
+    expect(text).toContain('width="1024" height="1024"');
+    expect(text.match(/<svg[^>]*>/)![0].match(/\swidth=/g)).toHaveLength(1);
+    expect(drawn[0].slice(1)).toEqual([0, 0, 1024, 1024]);
+  });
+
+  it("uses a custom size", async () => {
+    const { text, drawn } = await run(300);
+    expect(text).toContain('width="300" height="300"');
+    expect(drawn[0].slice(1)).toEqual([0, 0, 300, 300]);
   });
 });
 
@@ -178,6 +219,107 @@ describe("Share button in EventView", () => {
     await user.click(screen.getByRole("button", { name: "shoot" }));
     await act(async () => {});
     expect(screen.getByText(/scanning the gallery/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Share this event" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ShareDialog robustness", () => {
+  it("copy falls back to execCommand when the clipboard API is missing", async () => {
+    const exec = vi.fn(() => true);
+    document.execCommand = exec;
+    render(
+      <>
+        <button type="button">opener</button>
+        <ShareDialog url={URL_} name="N" onClose={() => {}} />
+      </>,
+    );
+    const copyBtn = screen.getByRole("button", { name: "Copy link" });
+    copyBtn.focus();
+    fireEvent.click(copyBtn);
+    expect(await screen.findByText("Link copied")).toBeInTheDocument();
+    expect(exec).toHaveBeenCalledWith("copy");
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(copyBtn).toHaveFocus();
+  });
+
+  it("clipboard rejection shows an alert", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("no")) }, configurable: true });
+    render(<ShareDialog url={URL_} name="N" onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn.t copy/i);
+  });
+
+  it("copying twice restarts the 2 s reset timer", async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true });
+    render(<ShareDialog url={URL_} name="N" onClose={() => {}} />);
+    const btn = screen.getByRole("button", { name: "Copy link" });
+    await act(async () => fireEvent.click(btn));
+    await act(async () => vi.advanceTimersByTime(1500));
+    await act(async () => fireEvent.click(btn));
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(screen.getByText("Link copied")).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTime(1100));
+    expect(screen.queryByText("Link copied")).not.toBeInTheDocument();
+  });
+
+  it("navigator.share AbortError is ignored", async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException("cancelled", "AbortError"));
+    Object.defineProperty(navigator, "share", { value: share, configurable: true });
+    render(<ShareDialog url={URL_} name="N" onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Share…" }));
+    await vi.waitFor(() => expect(share).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("Tab and Shift+Tab wrap inside the dialog", async () => {
+    const user = userEvent.setup();
+    render(<ShareDialog url={URL_} name="N" onClose={() => {}} />);
+    const dlg = screen.getByRole("dialog");
+    await screen.findByRole("img", { name: /QR code/ });
+    const nodes = Array.from(dlg.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]"));
+    nodes[nodes.length - 1].focus();
+    await user.tab();
+    expect(document.activeElement).toBe(nodes[0]);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(nodes[nodes.length - 1]);
+  });
+
+  it("backdrop click closes", async () => {
+    const onClose = vi.fn();
+    render(<ShareDialog url={URL_} name="N" onClose={onClose} />);
+    fireEvent.click(screen.getByRole("dialog").parentElement!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("scroll lock and inert are applied while open and restored on close", async () => {
+    const user = userEvent.setup();
+    render(<EventView slug="asha-raj" />);
+    await screen.findByRole("heading", { name: "Asha & Raj" });
+    const host = document.body.firstElementChild as HTMLElement;
+    await user.click(screen.getByRole("button", { name: "Share this event" }));
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(host).toHaveAttribute("inert");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(document.body.style.overflow).toBe("");
+    expect(host).not.toHaveAttribute("inert");
+  });
+
+  it("share button is absent in waking and not-found states", async () => {
+    vi.mocked(api.getEvent).mockImplementation((_s, opts) => {
+      opts?.onWaking?.();
+      return new Promise(() => {});
+    });
+    const { unmount } = render(<EventView slug="a" />);
+    await screen.findByText(/getting things ready/i);
+    expect(screen.queryByRole("button", { name: "Share this event" })).not.toBeInTheDocument();
+    unmount();
+    vi.mocked(api.getEvent).mockReset().mockResolvedValue(null);
+    render(<EventView slug="a" />);
+    await screen.findByText(/couldn.t find this event/i);
     expect(screen.queryByRole("button", { name: "Share this event" })).not.toBeInTheDocument();
   });
 });

@@ -20,7 +20,12 @@ export function qrSvg(url: string): Promise<string> {
 
 /** Rasterise SVG markup to a PNG on a white background. */
 export async function qrPngBlob(svg: string, size = 1024): Promise<Blob> {
-  const svgUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  // The qrcode SVG has only a viewBox; iOS Safari then reports a 0x0 intrinsic size. Force explicit dimensions.
+  const sized = svg.replace(
+    /<svg\b([^>]*)>/,
+    (_m, attrs: string) => `<svg${attrs.replace(/\s(?:width|height)="[^"]*"/g, "")} width="${size}" height="${size}">`,
+  );
+  const svgUrl = URL.createObjectURL(new Blob([sized], { type: "image/svg+xml" }));
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();

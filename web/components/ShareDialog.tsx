@@ -29,12 +29,16 @@ async function copyText(text: string): Promise<void> {
   ta.value = text;
   ta.className = styles.hidden;
   ta.setAttribute("readonly", "");
+  const prev = document.activeElement as HTMLElement | null;
   document.body.appendChild(ta);
+  ta.focus();
   ta.select();
+  ta.setSelectionRange(0, text.length); // iOS ignores select() alone
   try {
     if (!document.execCommand("copy")) throw new Error("copy failed");
   } finally {
     ta.remove();
+    if (prev?.isConnected) prev.focus();
   }
 }
 
@@ -47,6 +51,7 @@ export default function ShareDialog({ url, name, onClose }: Props) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const urls = useRef<string[]>([]);
   const latestClose = useRef(onClose);
   useEffect(() => {
@@ -98,12 +103,14 @@ export default function ShareDialog({ url, name, onClose }: Props) {
     document.addEventListener("keydown", onKey);
 
     const pending = timers.current;
+    const copyTimerRef = copyTimer;
     const blobUrls = urls.current;
     return () => {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
       for (const el of inerted) el.removeAttribute("inert");
       pending.forEach(clearTimeout);
+      clearTimeout(copyTimerRef.current);
       blobUrls.forEach((u) => URL.revokeObjectURL(u));
       if (opener?.isConnected) opener.focus();
     };
@@ -114,7 +121,8 @@ export default function ShareDialog({ url, name, onClose }: Props) {
     try {
       await copyText(url);
       setStatus("Link copied");
-      timers.current.push(setTimeout(() => setStatus(""), COPIED_MS));
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setStatus(""), COPIED_MS);
     } catch {
       setError("Couldn't copy the link. Select and copy it manually.");
     }
