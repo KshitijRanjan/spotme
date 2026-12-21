@@ -1,4 +1,4 @@
-"""Owner CLI: create events, index a folder of photos, list and delete events.
+"""Owner CLI: create events, index a folder of photos, list, delete and purge events.
 
 Exit codes: 0 success; 1 an operation failed (event missing, any photo failed to index,
 confirmation declined); 2 usage error (bad arguments, duplicate slug).
@@ -290,6 +290,14 @@ def cmd_delete_event(args, pool, _engine, storage) -> int:
     return 0
 
 
+def cmd_purge_expired(_args, pool, _engine, storage) -> int:
+    from spotme.expiry import purge_expired_report
+
+    report = purge_expired_report(pool, storage)
+    print(f"purged={len(report.purged)} failed={len(report.failed)}")
+    return 1 if report.failed else 0
+
+
 # -- wiring ------------------------------------------------------------------------------
 
 
@@ -352,6 +360,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="only delete the stored files (retry after the DB rows were already deleted)",
     )
     d.set_defaults(func=cmd_delete_event, needs_storage=True)
+
+    sub.add_parser(
+        "purge-expired",
+        help="delete the photos, faces and stored files of every expired event",
+        epilog="Run daily (Cloud Run Job spotme-expire). Prints `purged=N failed=N`; an event "
+        "whose storage delete failed stays un-ended and is retried next run. Exits 1 if any "
+        "event failed.",
+    ).set_defaults(func=cmd_purge_expired, needs_storage=True)
     return p
 
 

@@ -370,9 +370,15 @@ def test_event_gone_mid_run_stops_before_next_file(conn, pool, event, how):
     assert s.error == "Event removed or ended."
     # file 3 was already in flight when the event went away; nothing after it is stored
     assert len(drive.downloads) == 3
-    assert len(storage.objects) == 6
-    if how != "deleted":
+    if how == "ended":
+        # purged (ended): the in-flight row is refused and the event's objects are removed
+        assert storage.objects == {}
+        assert _photo_count(conn, event) == 2  # rows from before; the purge job deletes them
+    else:
+        assert len(storage.objects) == 6
+    if how == "expired":
         assert _photo_count(conn, event) == 3
+    if how != "deleted":
         assert _job(conn, event).state == "failed"
 
 

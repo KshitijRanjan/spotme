@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from spotme import drive, repo
 from spotme.config import Settings
+from spotme.expiry import _is_expired
 from spotme.jobs import JobRunner
 from spotme.routes import SLUG_RE, ApiError
 from spotme.storage import Storage
@@ -111,10 +112,6 @@ def _now() -> datetime:
 
 def _iso(dt: datetime | None) -> str | None:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z") if dt else None
-
-
-def _is_ended(event: repo.Event, now: datetime) -> bool:
-    return event.ended_at is not None or (event.expires_at is not None and event.expires_at <= now)
 
 
 def _check_slug(slug: str) -> None:
@@ -209,7 +206,7 @@ def create_admin_router(
             event = repo.get_event(conn, slug)
             if event is None:
                 raise ApiError(404, "not_found")
-            if _is_ended(event, _now()):
+            if _is_expired(event, _now()):
                 raise ApiError(410, "expired")
             if not event.drive_folder_id:
                 raise ApiError(409, "no_drive_folder")

@@ -13,6 +13,7 @@ from uuid import UUID
 
 from spotme import repo
 from spotme.drive import DriveError
+from spotme.expiry import _is_expired
 from spotme.images import ORIGINAL_MAX_SIDE, ImageError, encode_original, load_image
 from spotme.storage import make_thumbnail
 
@@ -55,9 +56,7 @@ def _event_active(pool, slug: str, now) -> bool:
     """Event exists, is not ended and not past its expiry (one indexed query)."""
     with pool.connection() as conn:
         ev = repo.get_event(conn, slug)
-    return (
-        ev is not None and ev.ended_at is None and (ev.expires_at is None or ev.expires_at > now())
-    )
+    return ev is not None and not _is_expired(ev, now())
 
 
 def _failure_reason(e: Exception) -> str:
@@ -84,10 +83,16 @@ def _import_one(file, slug, event_id, pool, engine, storage, drive) -> str:
     # Upload first, DB row last: a crash never leaves a row pointing at a missing object.
     storage.put(key, original, content_type)
     storage.put(thumb_key, thumb, "image/jpeg")
-    with pool.connection() as conn:
-        added = repo.add_photo(
-            conn, event_id, key, thumb_key, [f.vector for f in faces], source_id=file.id
-        )
+    try:
+        with pool.connection() as conn:
+            added = repo.add_photo(
+                conn, event_id, key, thumb_key, [f.vector for f in faces], source_id=file.id
+            )
+    except repo.EventEnded:
+        # Purged while this file was in flight: its rows are refused, and every object of
+        # the ended event goes (the purge sweep may already have run).
+        storage.delete_prefix(f"events/{slug}/")
+        raise
     if added is None:  # another run imported it meanwhile
         return "skipped"
     return "imported" if faces else "no_face"
@@ -147,9 +152,7 @@ def run_import(
     try:
         with pool.connection() as conn:
             repo.update_import_job(conn, job_id, state="running", started_at=now())
-        if event.ended_at is not None or (
-            event.expires_at is not None and event.expires_at <= now()
-        ):
+        if _is_expired(event, now()):
             error = "Event has ended."
             return finish()
         if not event.drive_folder_id:

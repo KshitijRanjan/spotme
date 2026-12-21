@@ -168,7 +168,7 @@ def test_bad_slug_404():
 def test_get_event(event_id, make_client):
     r = make_client().get("/events/ev")
     assert r.status_code == 200
-    assert r.json() == {"slug": "ev", "name": "My Event"}
+    assert r.json() == {"slug": "ev", "name": "My Event", "expires_at": None}
     r = make_client().get("/events/missing")
     assert (r.status_code, r.json()) == (404, {"error": "not_found"})
 

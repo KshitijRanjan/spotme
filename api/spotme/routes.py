@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
@@ -20,6 +21,7 @@ from starlette.middleware.cors import CORSMiddleware
 from spotme import repo, search
 from spotme.config import Settings
 from spotme.engine import FaceEngine
+from spotme.expiry import _is_expired
 from spotme.images import MAX_BYTES, SELFIE_MAX_PIXELS, ImageError, load_image
 
 log = logging.getLogger("spotme")
@@ -40,6 +42,16 @@ class ApiError(Exception):
 
 def _err(status: int, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
     return JSONResponse({"error": code}, status_code=status, headers=headers)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z") if dt else None
+
+
+def _check_live(event) -> None:
+    """410 for an ended or expired event (same rule as admin sync and the purge job)."""
+    if _is_expired(event, datetime.now(UTC)):
+        raise ApiError(410, "expired")
 
 
 def _client_key_func(trust_proxy: bool, hops: int):
@@ -164,7 +176,8 @@ def create_app(
         event = await asyncio.to_thread(_db_event, slug)
         if event is None:
             raise ApiError(404, "not_found")
-        return {"slug": event.slug, "name": event.name}
+        _check_live(event)
+        return {"slug": event.slug, "name": event.name, "expires_at": _iso(event.expires_at)}
 
     @router.post("/events/{slug}/find-me")
     @limiter.limit(settings.rate_limit)
@@ -176,6 +189,7 @@ def create_app(
         event = await asyncio.to_thread(_db_event, slug)
         if event is None:
             raise ApiError(404, "not_found")
+        _check_live(event)  # before reading the body: no selfie work for an ended event
         data, content_type = await _read_upload(request)
         try:
             photos = await asyncio.to_thread(_match, data, content_type, event.id)

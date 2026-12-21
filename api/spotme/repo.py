@@ -107,10 +107,17 @@ def add_photo(
 ) -> UUID | None:
     """Insert a photo and its faces atomically.
 
-    None if (event_id, key) or (event_id, source_id) already exists.
+    None if (event_id, key) or (event_id, source_id) already exists. Raises EventEnded if the
+    event was purged: the share lock serialises with `purge_event_rows` (FOR UPDATE), so a
+    photo can never be added to an event after its rows were purged.
     """
     literals = [to_literal(v) for v in vectors]  # validate before touching the DB
     with conn.transaction():
+        ev = conn.execute(
+            "SELECT ended_at FROM events WHERE id = %s FOR SHARE", (event_id,)
+        ).fetchone()
+        if ev is not None and ev[0] is not None:
+            raise EventEnded(str(event_id))
         row = conn.execute(
             "INSERT INTO photos (event_id, key, thumb_key, source_id) VALUES (%s, %s, %s, %s) "
             "ON CONFLICT DO NOTHING RETURNING id",
@@ -195,6 +202,17 @@ def mark_ended(conn: psycopg.Connection, event_id: UUID, now: datetime) -> None:
             "UPDATE events SET ended_at = %s WHERE id = %s AND ended_at IS NULL",
             (now, event_id),
         )
+
+
+def purge_event_rows(conn: psycopg.Connection, event_id: UUID, now: datetime) -> int:
+    """Atomically delete the event's photos (faces cascade) and mark it ended; the events
+    row itself is kept. Returns the number of photos deleted."""
+    with conn.transaction():
+        conn.execute("SELECT 1 FROM events WHERE id = %s FOR UPDATE", (event_id,))
+        cur = conn.execute("DELETE FROM photos WHERE event_id = %s", (event_id,))
+        deleted = cur.rowcount
+        mark_ended(conn, event_id, now)
+    return deleted
 
 
 def _job(row) -> ImportJob:
