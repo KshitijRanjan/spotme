@@ -1,0 +1,126 @@
+name: deploy-api
+
+# Build api/Dockerfile, push to Artifact Registry, deploy to Cloud Run, then check /health.
+# Auth is keyless (Workload Identity Federation); no secrets live in GitHub. Runtime secrets
+# come from Secret Manager. One-time setup: docs/runbook.md "Deploy (Cloud Run)".
+#
+# Repository VARIABLES (Settings -> Secrets and variables -> Actions -> Variables):
+#   GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<number>/locations/global/workloadIdentityPools/github/providers/github-oidc
+#   GCP_SERVICE_ACCOUNT             spotme-deployer@wedding-management-480322.iam.gserviceaccount.com
+#   ALLOWED_ORIGINS                 comma-separated web origin(s), e.g. https://spotme.pages.dev
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "api/**"
+      - ".github/workflows/deploy-api.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: wedding-management-480322
+  REGION: europe-west3
+  SERVICE: spotme-api
+  REGISTRY: europe-west3-docker.pkg.dev
+  IMAGE: europe-west3-docker.pkg.dev/wedding-management-480322/spotme/spotme-api
+  RUNTIME_SA: spotme-runtime@wedding-management-480322.iam.gserviceaccount.com
+  # plain (non-secret) runtime config
+  R2_ENDPOINT_URL: https://f39e02c31df4154248419de87df48e04.r2.cloudflarestorage.com
+  R2_BUCKET: spotme-photos
+  PUBLIC_BASE_URL: https://pub-c959639333a247c48bc513a1f5d2d34a.r2.dev
+  RATE_LIMIT: 10/minute
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+      WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      DEPLOYER_SA: ${{ vars.GCP_SERVICE_ACCOUNT }}
+    steps:
+      - name: Check repository variables
+        run: |
+          missing=0
+          for v in ALLOWED_ORIGINS WIF_PROVIDER DEPLOYER_SA; do
+            if [ -z "${!v}" ]; then missing=1; fi
+          done
+          if [ -z "$ALLOWED_ORIGINS" ]; then
+            echo "::error::Repository variable ALLOWED_ORIGINS is not set (the web origin(s), comma-separated). See docs/runbook.md."
+          fi
+          if [ -z "$WIF_PROVIDER" ] || [ -z "$DEPLOYER_SA" ]; then
+            echo "::error::Repository variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT must be set. See docs/runbook.md."
+          fi
+          case "$ALLOWED_ORIGINS" in
+            *"|"*) echo "::error::ALLOWED_ORIGINS must not contain '|'"; missing=1 ;;
+          esac
+          exit $missing
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Configure docker for Artifact Registry
+        run: gcloud auth configure-docker "$REGISTRY" --quiet
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: api
+          push: true
+          # single-platform image manifest (Cloud Run is linux/amd64); no attestation index
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha,scope=spotme-api
+          cache-to: type=gha,scope=spotme-api,mode=max
+
+      - name: Deploy to Cloud Run
+        # Custom env-var delimiter "|" (gcloud ^|^ syntax) because ALLOWED_ORIGINS may contain commas.
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$IMAGE:$GITHUB_SHA" \
+            --service-account "$RUNTIME_SA" \
+            --min-instances 0 \
+            --max-instances 3 \
+            --memory 2Gi \
+            --cpu 2 \
+            --cpu-boost \
+            --concurrency 4 \
+            --timeout 60 \
+            --port 8080 \
+            --allow-unauthenticated \
+            --set-env-vars "^|^SPOTME_ENGINE=onnx|TRUST_PROXY=1|RATE_LIMIT=${RATE_LIMIT}|ALLOWED_ORIGINS=${ALLOWED_ORIGINS}|R2_ENDPOINT_URL=${R2_ENDPOINT_URL}|R2_BUCKET=${R2_BUCKET}|PUBLIC_BASE_URL=${PUBLIC_BASE_URL}" \
+            --set-secrets "DATABASE_URL=spotme-database-url:latest,R2_ACCESS_KEY_ID=spotme-r2-access-key-id:latest,R2_SECRET_ACCESS_KEY=spotme-r2-secret-access-key:latest" \
+            --quiet
+
+      - name: Post-deploy health check
+        run: |
+          url=$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.url)')
+          echo "service url: $url"
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$url/health" || true)
+            echo "attempt $i: /health -> $code"
+            if [ "$code" = 200 ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::$url/health did not return 200 after 6 attempts"
+          exit 1

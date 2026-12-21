@@ -1,0 +1,24 @@
+# Build context is api/. Only requirements.lock, spotme/ and migrations/ are needed.
+.venv/
+venv/
+env/
+**/__pycache__/
+**/*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+tests/
+scripts/
+# weights are downloaded + sha256-verified inside the build, never copied from the host
+models/*.onnx
+models/*.part
+.e2e-photos/
+# never send secrets to the build
+.env
+*.env
+**/*.env
+Dockerfile
+.dockerignore

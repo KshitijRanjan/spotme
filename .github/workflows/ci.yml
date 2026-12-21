@@ -35,7 +35,8 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: api/pyproject.toml
-      - run: pip install -e ".[dev]"
+      # same transitive pins as the Docker image (api/requirements.lock)
+      - run: pip install -c requirements.lock -e ".[dev]"
       - run: ruff check .
       - run: pytest -v
 
@@ -55,6 +56,95 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  docker:
+    # Builds api/Dockerfile (no push) and smoke-tests the image. Third-party actions are
+    # pinned to full commit SHAs (tag in the comment).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      IMAGE: spotme-api:ci
+      # throwaway env: local service DB, no R2, nothing secret
+      DATABASE_URL: postgresql://postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: api
+          load: true
+          push: false
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=spotme-api
+          cache-to: type=gha,scope=spotme-api,mode=max
+      - name: Image size
+        run: docker image ls "$IMAGE"
+      - name: Enable pgvector in the service DB
+        run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector"
+      - name: Smoke test (fake engine) - /health 200 within 60 s
+        run: |
+          docker run -d --name api-fake --network host \
+            -e SPOTME_ENGINE=fake -e DATABASE_URL -e PORT=8080 \
+            -e ALLOWED_ORIGINS=http://localhost:3000 "$IMAGE"
+          for i in $(seq 1 60); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health)" = 200 ]; then
+              echo "healthy after ~${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::/health did not return 200 within 60 s"; exit 1
+      - name: Container runs as non-root
+        run: |
+          uid=$(docker exec api-fake cat /proc/1/status | awk '/^Uid:/ {print $2}')
+          echo "PID 1 uid=$uid"; [ "$uid" != 0 ]
+          [ "$(docker run --rm "$IMAGE" id -u)" != 0 ]
+          # app files are root-owned: the app user cannot modify code or weights
+          docker run --rm "$IMAGE" sh -c '! touch /app/spotme/x 2>/dev/null && ! touch /app/models/x 2>/dev/null'
+      - name: Startup check passed (pgvector >= 0.8)
+        run: |
+          docker logs api-fake 2>&1 | tee fake.log
+          ! grep -q "startup check failed" fake.log
+      - name: Baked model files present, sha256-correct, 0644
+        run: |
+          docker run --rm "$IMAGE" python -c "
+          import stat
+          from pathlib import Path
+          from spotme.engine.onnx_engine import MODEL_FILES, _sha256
+          for m in MODEL_FILES:
+              p = Path('/app/models') / m.name
+              assert _sha256(p) == m.sha256, f'{m.name}: sha256 mismatch'
+              assert stat.S_IMODE(p.stat().st_mode) == 0o644, f'{m.name}: mode'
+              print('ok', m.name, p.stat().st_size)
+          "
+      - name: Real ONNX engine loads in the image - /health 200 within 90 s
+        run: |
+          start=$(date +%s)
+          docker run -d --name api-onnx --network host \
+            -e SPOTME_ENGINE=onnx -e DATABASE_URL -e PORT=8081 "$IMAGE"
+          for i in $(seq 1 90); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/health)" = 200 ]; then
+              echo "onnx engine ready after $(( $(date +%s) - start ))s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::onnx engine not ready within 90 s"; exit 1
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs api-fake 2>&1 | tail -50 || true
+          docker logs api-onnx 2>&1 | tail -50 || true
 
   e2e:
     runs-on: ubuntu-latest
@@ -83,7 +173,7 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: api/pyproject.toml
-      - run: pip install -e ".[dev]"
+      - run: pip install -c requirements.lock -e ".[dev]"
         working-directory: api
       - uses: actions/setup-node@v4
         with:
