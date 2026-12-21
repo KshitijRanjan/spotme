@@ -195,7 +195,7 @@ npx --yes wrangler@4.176.2 secret list                            # guest Worker
 4. Identity providers: **One-time PIN** only.
 5. Save, then open the application and copy:
    - **Application Audience (AUD) tag** -> `vars.ACCESS_AUD` in `web/wrangler.admin.jsonc`;
-   - the team domain `<team>.cloudflareaccess.com` (Zero Trust -> Settings -> Custom Pages / team name) ->
+   - the team domain `<team>.cloudflareaccess.com` (shown under Zero Trust -> Settings as the team domain) ->
      `vars.ACCESS_TEAM_DOMAIN` (host only; a pasted `https://` and trailing `/` are tolerated).
    Neither value is a secret; both are committed.
 6. Commit on a branch, merge to `main` with owner approval; Workers Builds redeploys. Preview URLs are disabled in the
