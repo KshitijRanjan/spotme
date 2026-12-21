@@ -6,7 +6,7 @@ import type { Photo } from "@/lib/api";
 const buildZip = vi.fn();
 vi.mock("@/lib/zip", async (orig) => ({ ...(await orig<typeof import("@/lib/zip")>()), buildZip: (...a: unknown[]) => buildZip(...a) }));
 
-import DownloadAll, { MAX_PHOTOS_PER_ZIP } from "@/components/DownloadAll";
+import DownloadAll, { MAX_PHOTOS_PER_ZIP, REVOKE_AFTER_MS } from "@/components/DownloadAll";
 import { ZipAllFailedError } from "@/lib/zip";
 
 const mk = (n: number): Photo[] =>
@@ -15,12 +15,14 @@ const mk = (n: number): Photo[] =>
 let clicked: { download: string; href: string }[] = [];
 const created: string[] = [];
 const revoked: string[] = [];
+const timeouts: { fn: () => void; ms: number }[] = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
   clicked = [];
   created.length = 0;
   revoked.length = 0;
+  timeouts.length = 0;
   let n = 0;
   URL.createObjectURL = vi.fn(() => {
     const u = `blob:test/${++n}`;
@@ -43,6 +45,14 @@ describe("DownloadAll", () => {
   it("exports the batch limit", () => expect(MAX_PHOTOS_PER_ZIP).toBe(100));
 
   it("downloads spotme-photos.zip for a small set and confirms", async () => {
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...a: unknown[]) => {
+      if (ms === REVOKE_AFTER_MS) {
+        timeouts.push({ fn, ms });
+        return 0 as unknown as ReturnType<typeof setTimeout>; // captured, run by hand below
+      }
+      return real(fn, ms, ...a);
+    }) as typeof setTimeout);
     buildZip.mockImplementation(ok());
     render(<DownloadAll photos={mk(5)} />);
     await userEvent.click(screen.getByRole("button", { name: "Download all (5)" }));
@@ -50,7 +60,12 @@ describe("DownloadAll", () => {
     expect(await screen.findByText(/Downloaded/)).toBeInTheDocument();
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Download all (5)" })).toBeEnabled();
-    await vi.waitFor(() => expect(revoked).toContain("blob:test/1"), { timeout: 3000 });
+    expect(REVOKE_AFTER_MS).toBe(30_000);
+    expect(revoked).not.toContain("blob:test/1");
+    const revoke = timeouts.find((t) => t.ms === REVOKE_AFTER_MS);
+    expect(revoke).toBeDefined();
+    revoke!.fn();
+    expect(revoked).toContain("blob:test/1");
   });
 
   it("shows one disabled button, progress bar and Cancel while building, with no duplicates", async () => {

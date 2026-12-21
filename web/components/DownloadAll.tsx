@@ -7,7 +7,8 @@ import styles from "./DownloadAll.module.css";
 
 /** Browsers and phones run out of memory on huge in-memory ZIPs: cap each file. */
 export const MAX_PHOTOS_PER_ZIP = 100;
-const REVOKE_AFTER_MS = 1_000;
+/** iOS Safari can start the download after click() returns, so keep the blob URL alive a while. */
+export const REVOKE_AFTER_MS = 30_000;
 
 type Phase =
   | { name: "idle" }
