@@ -1,0 +1,35 @@
+import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/api", async (orig) => {
+  const actual = await orig<typeof import("@/lib/api")>();
+  return { ...actual, getEvent: vi.fn(), warmUp: vi.fn().mockResolvedValue(undefined), findMe: vi.fn() };
+});
+vi.mock("@/components/Camera", () => ({ default: () => <div>camera</div> }));
+
+import * as api from "@/lib/api";
+import EventView from "@/components/EventView";
+
+beforeEach(() => vi.clearAllMocks());
+
+describe("EventView", () => {
+  it("shows a friendly not-found state for unknown events", async () => {
+    vi.mocked(api.getEvent).mockResolvedValue(null);
+    render(<EventView slug="nope" />);
+    expect(await screen.findByText(/couldn.t find this event/i)).toBeInTheDocument();
+    expect(api.warmUp).toHaveBeenCalled();
+  });
+
+  it("shows the event name and privacy note", async () => {
+    vi.mocked(api.getEvent).mockResolvedValue({ slug: "a", name: "Asha & Raj" });
+    render(<EventView slug="a" />);
+    expect(await screen.findByRole("heading", { name: "Asha & Raj" })).toBeInTheDocument();
+    expect(screen.getByText("Your selfie is processed instantly and never stored.")).toBeInTheDocument();
+  });
+
+  it("shows a retryable error when the API is unreachable", async () => {
+    vi.mocked(api.getEvent).mockRejectedValue(new api.ApiError("unavailable"));
+    render(<EventView slug="a" />);
+    expect(await screen.findByText(/having trouble connecting/i)).toBeInTheDocument();
+  });
+});

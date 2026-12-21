@@ -1,0 +1,93 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, findMe, getEvent, warmUp, type ApiErrorCode, type EventInfo, type Photo } from "@/lib/api";
+import Camera from "./Camera";
+import ErrorPlaceholder from "./ErrorPlaceholder";
+import ResultsPlaceholder from "./ResultsPlaceholder";
+
+type Phase =
+  | { name: "idle" }
+  | { name: "camera" }
+  | { name: "scanning" }
+  | { name: "results"; photos: Photo[] }
+  | { name: "error"; code: ApiErrorCode };
+
+type EventState = { kind: "loading" } | { kind: "missing" } | { kind: "down" } | { kind: "ok"; event: EventInfo };
+
+export default function EventView({ slug }: { slug: string }) {
+  const [ev, setEv] = useState<EventState>({ kind: "loading" });
+  const [phase, setPhase] = useState<Phase>({ name: "idle" });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    void warmUp();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    getEvent(slug)
+      .then((event) => alive && setEv(event ? { kind: "ok", event } : { kind: "missing" }))
+      .catch(() => alive && setEv({ kind: "down" }));
+    return () => {
+      alive = false;
+    };
+  }, [slug, attempt]);
+
+  const onCapture = useCallback(
+    async (blob: Blob) => {
+      setPhase({ name: "scanning" });
+      try {
+        setPhase({ name: "results", photos: await findMe(slug, blob) });
+      } catch (e) {
+        setPhase({ name: "error", code: e instanceof ApiError ? e.code : "unavailable" });
+      }
+    },
+    [slug],
+  );
+  const retake = useCallback(() => setPhase({ name: "camera" }), []);
+
+  if (ev.kind === "loading") return <p role="status">Loading…</p>;
+  if (ev.kind === "missing")
+    return (
+      <div className="stack">
+        <h1>We couldn&apos;t find this event</h1>
+        <p>Please check the link you were given, or ask the host for a new one.</p>
+      </div>
+    );
+  if (ev.kind === "down")
+    return (
+      <div className="stack">
+        <h1>We&apos;re having trouble connecting</h1>
+        <p>Please check your connection and try again.</p>
+        <button type="button" className="btn btn-primary" onClick={() => setAttempt((n) => n + 1)}>
+          Try again
+        </button>
+      </div>
+    );
+
+  return (
+    <div className="stack">
+      <h1>{ev.event.name}</h1>
+      <div aria-live="polite" className="stack">
+        {phase.name === "idle" && (
+          <>
+            <p>Take a quick selfie and we&apos;ll find the photos you&apos;re in.</p>
+            <button type="button" className="btn btn-primary" onClick={() => setPhase({ name: "camera" })}>
+              Find my photos
+            </button>
+          </>
+        )}
+        {phase.name === "camera" && <Camera onCapture={onCapture} />}
+        {phase.name === "scanning" && (
+          <p role="status" className="scanning">
+            Scanning the gallery — this usually takes a few seconds…
+          </p>
+        )}
+        {phase.name === "results" && <ResultsPlaceholder photos={phase.photos} onRetake={retake} />}
+        {phase.name === "error" && <ErrorPlaceholder code={phase.code} onRetake={retake} />}
+      </div>
+      <p className="privacy">Your selfie is processed instantly and never stored.</p>
+    </div>
+  );
+}
