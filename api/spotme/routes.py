@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import os
 import re
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -41,13 +40,17 @@ def _err(status: int, code: str, headers: dict[str, str] | None = None) -> JSONR
     return JSONResponse({"error": code}, status_code=status, headers=headers)
 
 
-def _client_key_func(trust_proxy: bool):
+def _client_key_func(trust_proxy: bool, hops: int):
+    """Rate-limit key. Behind a trusted proxy the client is the X-Forwarded-For entry `hops`
+    positions from the RIGHT (the proxy appends the real peer; anything left of that is
+    client-supplied and spoofable). Missing/short header falls back to the socket address."""
+
     def key(request: Request) -> str:
         if trust_proxy:
-            xff = request.headers.get("x-forwarded-for", "")
-            first = xff.split(",", 1)[0].strip()
-            if first:
-                return first
+            parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",")]
+            parts = [p for p in parts if p]
+            if len(parts) >= hops:
+                return parts[-hops]
         return request.client.host if request.client else "unknown"
 
     return key
@@ -102,8 +105,10 @@ def create_app(settings: Settings, engine: FaceEngine, pool: Any) -> FastAPI:
     app = FastAPI(title="SpotMe API", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.pool = pool
     app.state.engine = engine
-    trust_proxy = os.environ.get("TRUST_PROXY") == "1"
-    limiter = Limiter(key_func=_client_key_func(trust_proxy), storage_uri="memory://")
+    limiter = Limiter(
+        key_func=_client_key_func(settings.trust_proxy, settings.trust_proxy_hops),
+        storage_uri="memory://",
+    )
     app.state.limiter = limiter
     router = APIRouter()
     base = settings.public_base_url.rstrip("/")
@@ -181,16 +186,22 @@ def create_app(settings: Settings, engine: FaceEngine, pool: Any) -> FastAPI:
     async def _http_error(request: Request, exc: StarletteHTTPException):
         return _err(exc.status_code, "not_found" if exc.status_code == 404 else "bad_request")
 
-    @app.exception_handler(Exception)
-    async def _internal(request: Request, exc: Exception):
-        # Class name only: no message/traceback, which could echo request data.
-        log.error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
-        return _err(500, "internal")
+    # Catch-all as a middleware registered BEFORE CORS, so it sits inside CORSMiddleware: the 500
+    # carries CORS headers and nothing is re-raised to the server (which would log the message).
+    @app.middleware("http")
+    async def _internal_errors(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            # Class name only: no message/traceback, which could echo request data.
+            log.error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
+            return _err(500, "internal")
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type"],
+        expose_headers=["Retry-After"],
     )
     return app

@@ -17,6 +17,8 @@ class Settings:
     r2_secret_access_key: str
     r2_bucket: str
     public_base_url: str
+    trust_proxy: bool = False  # honour X-Forwarded-For (env TRUST_PROXY=1)
+    trust_proxy_hops: int = 1  # XFF entry this many positions from the right is the client
 
 
 def get_settings() -> Settings:
@@ -33,4 +35,6 @@ def get_settings() -> Settings:
         r2_secret_access_key=env.get("R2_SECRET_ACCESS_KEY", ""),
         r2_bucket=env.get("R2_BUCKET", ""),
         public_base_url=env.get("PUBLIC_BASE_URL", ""),
+        trust_proxy=env.get("TRUST_PROXY", "") == "1",
+        trust_proxy_hops=max(1, int(env.get("TRUST_PROXY_HOPS", "1"))),
     )

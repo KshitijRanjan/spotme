@@ -36,6 +36,9 @@ include = ["spotme*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:Warning",
+]
 markers = [
     "model: needs downloaded face model weights in api/models (skipped when absent)",
 ]

@@ -122,6 +122,7 @@ def test_corrupt_400(event_id, make_client):
 def test_missing_file_400(event_id, make_client):
     r = make_client().post("/events/ev/find-me", files={"other": ("x", b"1", "text/plain")})
     assert r.status_code == 400
+    assert r.json() == {"error": "corrupt"}
 
 
 def test_too_large_400(event_id, make_client):
@@ -148,10 +149,20 @@ def test_unknown_event_404(event_id, make_client):
     assert r.json() == {"error": "not_found"}
 
 
-def test_bad_slug_404(make_client):
-    r = upload(make_client(), slug="a.b")
-    assert r.status_code == 404
-    assert make_client().get("/events/" + "a" * 65).status_code == 404
+class _ExplodingPool:
+    def connection(self, *a, **kw):
+        raise AssertionError("pool touched for an invalid slug")
+
+
+def test_bad_slug_404():
+    engine = FakeEngine({(64, 48): [face(1)]})
+    client = TestClient(create_app(make_settings(), engine, _ExplodingPool()))
+    for path in ("a.b", "a" * 65, "sp%20ace"):
+        r = client.post(f"/events/{path}/find-me", files={"file": ("s.jpg", jpeg(), "image/jpeg")})
+        assert (r.status_code, r.json()) == (404, {"error": "not_found"})
+        r = client.get(f"/events/{path}")
+        assert (r.status_code, r.json()) == (404, {"error": "not_found"})
+    assert engine.calls == 0
 
 
 def test_get_event(event_id, make_client):
@@ -204,12 +215,31 @@ def test_rate_limit_ignores_forwarded_for_by_default(event_id, make_client):
     assert upload(client, headers={"X-Forwarded-For": "2.2.2.2"}).status_code == 429
 
 
-def test_rate_limit_uses_forwarded_for_when_trusted(event_id, make_client, monkeypatch):
-    monkeypatch.setenv("TRUST_PROXY", "1")
-    client = make_client(rate_limit="1/minute")
+def test_rate_limit_xff_rightmost_hop_when_trusted(event_id, make_client):
+    client = make_client(rate_limit="1/minute", trust_proxy=True)
+    # real client (appended by the proxy) is the rightmost entry
     assert upload(client, headers={"X-Forwarded-For": "1.1.1.1, 9.9.9.9"}).status_code == 200
-    assert upload(client, headers={"X-Forwarded-For": "2.2.2.2, 9.9.9.9"}).status_code == 200
-    assert upload(client, headers={"X-Forwarded-For": "1.1.1.1, 8.8.8.8"}).status_code == 429
+    # spoofing the left side does not reset the limit
+    assert upload(client, headers={"X-Forwarded-For": "2.2.2.2, 9.9.9.9"}).status_code == 429
+    # a different real client is separate
+    assert upload(client, headers={"X-Forwarded-For": "2.2.2.2, 8.8.8.8"}).status_code == 200
+
+
+def test_rate_limit_xff_hops_2(event_id, make_client):
+    client = make_client(rate_limit="1/minute", trust_proxy=True, trust_proxy_hops=2)
+    assert (
+        upload(client, headers={"X-Forwarded-For": "5.5.5.5, 1.1.1.1, 9.9.9.9"}).status_code == 200
+    )
+    assert (
+        upload(client, headers={"X-Forwarded-For": "6.6.6.6, 1.1.1.1, 7.7.7.7"}).status_code == 429
+    )
+
+
+def test_rate_limit_xff_shorter_than_hops_falls_back_to_socket(event_id, make_client):
+    client = make_client(rate_limit="1/minute", trust_proxy=True, trust_proxy_hops=3)
+    assert upload(client, headers={"X-Forwarded-For": "1.1.1.1"}).status_code == 200
+    assert upload(client, headers={"X-Forwarded-For": "2.2.2.2"}).status_code == 429
+    assert upload(client).status_code == 429
 
 
 def test_cors_only_allowed_origin(make_client):
@@ -230,18 +260,28 @@ def test_cors_only_allowed_origin(make_client):
     assert pre.headers["access-control-allow-origin"] == ORIGIN
 
 
-def test_unexpected_error_is_500_internal_without_details(event_id, make_client):
+def test_unexpected_error_is_500_internal_without_details(event_id, make_client, caplog):
     def boom(img):
         raise RuntimeError("secret detail")
 
     client = TestClient(
         create_app(make_settings(), FakeEngine(boom), make_client().app.state.pool),
-        raise_server_exceptions=False,
+        raise_server_exceptions=True,  # nothing may propagate out of the app
     )
-    r = upload(client)
+    with caplog.at_level("DEBUG"):
+        r = upload(client, headers={"Origin": ORIGIN})
     assert r.status_code == 500
     assert r.json() == {"error": "internal"}
+    assert r.headers["access-control-allow-origin"] == ORIGIN
     assert "secret" not in r.text
+    assert "secret detail" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_retry_after_exposed_to_browsers(make_client):
+    r = make_client(FakeEngine({}, ready=False)).get("/health", headers={"Origin": ORIGIN})
+    assert r.status_code == 503
+    assert "retry-after" in r.headers["access-control-expose-headers"].lower()
 
 
 def test_selfie_bytes_not_written_to_disk(conn, event_id, make_client):
