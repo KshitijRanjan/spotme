@@ -1,0 +1,10 @@
+.backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(31, 30, 29, 0.6); display: grid; place-items: center; padding: 12px; overflow-y: auto; }
+.dialog { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 420px; box-shadow: var(--shadow-float); }
+.title { margin: 0; font-size: 1.5rem; line-height: 1.2; }
+.body { margin: 0; overflow-wrap: anywhere; }
+.error { margin: 0; color: #9b2c1c; }
+.actions { display: flex; flex-direction: column-reverse; gap: 8px; }
+.actions > * { min-height: 48px; }
+.danger { background: #9b2c1c; color: #fff; }
+.danger:hover:not(:disabled) { background: #7f2216; }
+@media (min-width: 480px) { .actions { flex-direction: row; justify-content: flex-end; } .actions > * { min-width: 120px; } }

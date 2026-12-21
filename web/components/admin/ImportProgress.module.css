@@ -1,0 +1,7 @@
+.wrap { display: flex; flex-direction: column; gap: 6px; }
+.track { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width var(--dur) var(--ease); }
+.indeterminate { width: 40%; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.label { margin: 0; font-size: 0.9rem; color: var(--muted); }
+.error { margin: 0; font-size: 0.95rem; color: #9b2c1c; }
