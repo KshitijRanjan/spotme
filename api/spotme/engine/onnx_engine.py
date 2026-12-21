@@ -100,6 +100,7 @@ _ARCFACE_TEMPLATE = np.array(
 )
 
 _DET_SIZE = 640
+_EDGE_MARGIN = 2.0  # px: a box this close to an inner tile edge counts as touching it
 _TILE_OVERLAP = 160  # px between neighbouring detection tiles (larger than a small face)
 _STRIDES = (8, 16, 32)
 
@@ -136,6 +137,36 @@ def _nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[in
         iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-9)
         order = order[1:][iou <= iou_threshold]
     return keep
+
+
+def drop_inner_edge(
+    boxes: np.ndarray, x0: int, y0: int, tile: int, image_wh: tuple[int, int], margin: float
+) -> np.ndarray:
+    """Boolean keep-mask for boxes in tile coordinates.
+
+    A box is dropped when it touches a tile edge that is not also the image border, since the
+    face may continue into the neighbouring tile and the box is then truncated.
+    """
+    iw, ih = image_wh
+    left = (boxes[:, 0] <= margin) & (x0 > 0)
+    top = (boxes[:, 1] <= margin) & (y0 > 0)
+    right = (boxes[:, 2] >= tile - margin) & (x0 + tile < iw)
+    bottom = (boxes[:, 3] >= tile - margin) & (y0 + tile < ih)
+    return ~(left | top | right | bottom)
+
+
+def merge_detections(
+    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]], nms_threshold: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Concatenate (boxes, landmarks, scores) from several passes and apply one NMS."""
+    parts = [p for p in parts if len(p[0])]
+    if not parts:
+        return np.zeros((0, 4)), np.zeros((0, 5, 2)), np.zeros(0)
+    boxes = np.concatenate([p[0] for p in parts])
+    kps = np.concatenate([p[1] for p in parts])
+    scores = np.concatenate([p[2] for p in parts])
+    keep = _nms(boxes, scores, nms_threshold)
+    return boxes[keep], kps[keep], scores[keep]
 
 
 class OnnxEngine:
@@ -227,41 +258,47 @@ class OnnxEngine:
     def _detect(self, image: Image.Image) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Returns (boxes[N,4] x1y1x2y2, landmarks[N,5,2], scores[N]) in original pixels.
 
-        The detector input is fixed at 640x640. With `det_max_side == 640` the whole image is
-        resized into one tile. With a larger `det_max_side` the image is resized so its longest
-        side is at most that value and scanned with overlapping 640px tiles, so small faces in
-        large group photos keep their resolution.
+        The detector input is fixed at 640x640. Pass 1 always resizes the whole image into one
+        tile (good for large faces). With `det_max_side > 640` a second pass scans an image
+        resized to at most that longest side with overlapping 640px tiles (finds small faces in
+        big group photos); tile detections touching an inner tile edge are dropped because they
+        may be truncated. All detections are merged with one NMS.
         """
         w, h = image.size
-        if self.det_max_side <= _DET_SIZE:
-            scale = _DET_SIZE / max(w, h)
-        else:
-            scale = min(1.0, self.det_max_side / max(w, h))
+        scale = _DET_SIZE / max(w, h)
         nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
         arr = np.asarray(image.resize((nw, nh), Image.BILINEAR), dtype=np.float32)
+        b, k, s = self._detect_tile(arr)
+        parts = [(b / scale, k / scale, s)]
 
-        step = _DET_SIZE - _TILE_OVERLAP
-        xs = [0] if nw <= _DET_SIZE else sorted({*range(0, nw - _DET_SIZE, step), nw - _DET_SIZE})
-        ys = [0] if nh <= _DET_SIZE else sorted({*range(0, nh - _DET_SIZE, step), nh - _DET_SIZE})
+        if self.det_max_side > _DET_SIZE:
+            tscale = min(1.0, self.det_max_side / max(w, h))
+            tw, th = max(1, round(w * tscale)), max(1, round(h * tscale))
+            if max(tw, th) > _DET_SIZE:  # otherwise pass 1 already covers the image
+                arr = np.asarray(image.resize((tw, th), Image.BILINEAR), dtype=np.float32)
+                step = _DET_SIZE - _TILE_OVERLAP
+                xs = (
+                    [0]
+                    if tw <= _DET_SIZE
+                    else sorted({*range(0, tw - _DET_SIZE, step), tw - _DET_SIZE})
+                )
+                ys = (
+                    [0]
+                    if th <= _DET_SIZE
+                    else sorted({*range(0, th - _DET_SIZE, step), th - _DET_SIZE})
+                )
+                for y0 in ys:
+                    for x0 in xs:
+                        tile = arr[y0 : y0 + _DET_SIZE, x0 : x0 + _DET_SIZE]
+                        boxes, kps, scores = self._detect_tile(tile)
+                        if len(boxes) == 0:
+                            continue
+                        keep = drop_inner_edge(boxes, x0, y0, _DET_SIZE, (tw, th), _EDGE_MARGIN)
+                        boxes, kps, scores = boxes[keep], kps[keep], scores[keep]
+                        off = np.array([x0, y0, x0, y0], dtype=np.float64)
+                        parts.append(((boxes + off) / tscale, (kps + off[:2]) / tscale, scores))
 
-        all_boxes, all_kps, all_scores = [], [], []
-        for y0 in ys:
-            for x0 in xs:
-                tile = arr[y0 : y0 + _DET_SIZE, x0 : x0 + _DET_SIZE]
-                boxes, kps, scores = self._detect_tile(tile)
-                if len(boxes) == 0:
-                    continue
-                off = np.array([x0, y0, x0, y0], dtype=np.float64)
-                all_boxes.append(boxes + off)
-                all_kps.append(kps + off[:2])
-                all_scores.append(scores)
-        if not all_boxes:
-            return np.zeros((0, 4)), np.zeros((0, 5, 2)), np.zeros(0)
-        boxes = np.concatenate(all_boxes) / scale
-        kps = np.concatenate(all_kps) / scale
-        scores = np.concatenate(all_scores)
-        keep = _nms(boxes, scores, self.nms_threshold)
-        boxes, kps, scores = boxes[keep], kps[keep], scores[keep]
+        boxes, kps, scores = merge_detections(parts, self.nms_threshold)
         boxes[:, [0, 2]] = boxes[:, [0, 2]].clip(0, w)
         boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, h)
         return boxes, kps, scores

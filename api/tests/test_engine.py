@@ -194,3 +194,56 @@ def test_onnx_tiled_detection_matches_default_on_small_images(onnx_engine):
     a = onnx_engine.embed_faces(img)[0].vector
     b = wide.embed_faces(img)[0].vector
     assert float(a @ b) > 0.8
+
+
+@pytest.mark.model
+@needs_model
+def test_onnx_large_face_straddling_tile_seam_is_one_face():
+    solo_img = _fixture("obama_2012.jpg")
+    face = solo_img.resize((1100, 1375))  # the face itself is ~550px, wider than the tile overlap
+    canvas = Image.new("RGB", (2560, 1920), (90, 110, 100))
+    canvas.paste(face, (500, 100))  # spans the seam between detection tiles
+    wide = OnnxEngine(MODEL_DIR, det_max_side=1280)
+    wide.load()
+    default = OnnxEngine(MODEL_DIR)
+    default.load()
+    found = wide.embed_faces(canvas)
+    assert len(found) == 1
+    solo = default.embed_faces(solo_img)[0].vector
+    assert float(found[0].vector @ solo) > 0.9
+
+
+def test_drop_inner_edge_detections_keeps_image_border_boxes():
+    from spotme.engine.onnx_engine import drop_inner_edge
+
+    # boxes in tile coords; tile at x0=480 of a 1280-wide image: both side edges are inner
+    boxes = np.array(
+        [
+            [0.0, 100, 80, 200],  # touches inner left edge -> dropped
+            [40.0, 100, 120, 200],  # interior -> kept
+            [580.0, 100, 640, 200],  # touches inner right edge -> dropped
+        ]
+    )
+    keep = drop_inner_edge(boxes, x0=480, y0=0, tile=640, image_wh=(1280, 640), margin=2)
+    assert keep.tolist() == [False, True, False]
+    # tile touching the image border: a box at the border is kept
+    border = np.array([[0.0, 10, 50, 60]])
+    assert drop_inner_edge(
+        border, x0=0, y0=0, tile=640, image_wh=(1280, 640), margin=2
+    ).tolist() == [True]
+
+
+def test_merge_detections_nms_across_passes():
+    from spotme.engine.onnx_engine import merge_detections
+
+    b1 = np.array([[0.0, 0, 100, 100]])
+    k1 = np.zeros((1, 5, 2))
+    b2 = np.array([[5.0, 5, 105, 105], [500.0, 500, 560, 560]])
+    k2 = np.ones((2, 5, 2))
+    boxes, kps, scores = merge_detections(
+        [(b1, k1, np.array([0.9])), (b2, k2, np.array([0.8, 0.95]))], nms_threshold=0.3
+    )
+    assert scores.tolist() == [0.95, 0.9]
+    assert boxes.shape == (2, 4) and kps.shape == (2, 5, 2)
+    empty = merge_detections([], nms_threshold=0.3)
+    assert len(empty[0]) == 0

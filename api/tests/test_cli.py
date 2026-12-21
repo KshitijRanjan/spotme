@@ -125,11 +125,10 @@ def test_index_scans_recursively_and_ignores_other_files(conn, pool, event, tmp_
     (tmp_path / ".DS_Store").write_bytes(b"x")
     storage = InMemoryStorage()
     assert _run(["index", event, str(tmp_path)], pool, _engine(), storage) == 0
-    assert sorted(k for k, _ in _photos(conn, event)) == [
-        "events/party/orig/sub__deep.png",
-        "events/party/orig/top.JPG",
-    ]
-    assert storage.objects["events/party/orig/sub__deep.png"][1] == "image/png"
+    keys = sorted(k for k, _ in _photos(conn, event))
+    assert keys[1] == "events/party/orig/top.JPG"
+    assert re.fullmatch(r"events/party/orig/sub__deep-[0-9a-f]{8}\.png", keys[0])
+    assert storage.objects[keys[0]][1] == "image/png"
 
 
 def test_index_unknown_event_errors(pool, tmp_path, capsys):
@@ -165,12 +164,16 @@ def test_delete_event_removes_rows_and_storage_prefix(conn, pool, event, tmp_pat
     _jpg(tmp_path / "a.jpg", (64, 48))
     storage = InMemoryStorage()
     storage.put("events/other/orig/keep.jpg", b"k", "image/jpeg")
+    storage.put("events/party2/orig/keep.jpg", b"k", "image/jpeg")
     _run(["index", event, str(tmp_path)], pool, _engine((64, 48)), storage)
     capsys.readouterr()
     assert _run(["delete-event", event, "--yes"], pool, storage=storage) == 0
     assert repo.get_event(conn, event) is None
     assert _face_count(conn, event) == 0
-    assert list(storage.objects) == ["events/other/orig/keep.jpg"]
+    assert sorted(storage.objects) == [
+        "events/other/orig/keep.jpg",
+        "events/party2/orig/keep.jpg",
+    ]
     out = capsys.readouterr().out
     assert "1 photo" in out and "events/party/" in out
 
@@ -242,8 +245,126 @@ def test_missing_command_is_usage_error(pool):
     assert _run([], pool) == 2
 
 
-def test_index_uses_wide_detection_constant():
+def test_build_engine_passes_wide_detection_size(monkeypatch):
+    import spotme.engine.onnx_engine as oe
+    from spotme.cli import _build_engine
+
+    seen = {}
+
+    class Recorder:
+        ready = True
+
+        def __init__(self, model_dir, **kw):
+            seen.update(kw)
+
+        def load(self):
+            pass
+
+    monkeypatch.setattr(oe, "OnnxEngine", Recorder)
+    monkeypatch.setenv("SPOTME_ENGINE", "onnx")
+    _build_engine()
+    assert seen == {"det_max_side": INDEX_DET_MAX_SIDE}
     assert INDEX_DET_MAX_SIDE > 640
+
+
+def test_fake_engine_env_warns_loudly(pool, event, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SPOTME_ENGINE", "fake")
+    rc = main(["index", event, str(tmp_path)], storage=InMemoryStorage(), pool=pool)
+    assert rc == 0
+    assert "FAKE ENGINE: all photos get the same face vector" in capsys.readouterr().err
+
+
+def test_database_unreachable_is_friendly(capsys):
+    import psycopg
+
+    class DeadPool:
+        def connection(self):
+            raise psycopg.OperationalError("connection refused host=db password=hunter2")
+
+    rc = main(["list"], pool=DeadPool())
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "database" in err
+    assert "hunter2" not in err and "Traceback" not in err
+
+
+def test_storage_error_is_friendly(pool, event, capsys):
+    from botocore.exceptions import EndpointConnectionError
+
+    class Dead(InMemoryStorage):
+        def delete_prefix(self, prefix):
+            raise EndpointConnectionError(endpoint_url="https://x.r2.cloudflarestorage.com")
+
+    rc = _run(["delete-event", event, "--storage-only", "--yes"], pool, storage=Dead())
+    # event still exists -> refused before touching storage
+    assert rc == 1
+    rc = _run(["delete-event", event, "--yes"], pool, storage=Dead())
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "Traceback" not in err
+    assert "events/party/" in err
+
+
+def test_delete_event_storage_only_retries_after_failed_storage_delete(conn, pool, capsys):
+    storage = InMemoryStorage()
+    storage.put("events/gone/orig/a.jpg", b"1", "image/jpeg")
+    storage.put("events/gone2/orig/a.jpg", b"1", "image/jpeg")
+    assert _run(["delete-event", "gone", "--storage-only", "--yes"], pool, storage=storage) == 0
+    assert list(storage.objects) == ["events/gone2/orig/a.jpg"]
+    assert _run(["delete-event", "bad/slug", "--storage-only", "--yes"], pool, storage=storage) == 2
+
+
+def test_storage_only_asks_for_confirmation(pool, monkeypatch):
+    storage = InMemoryStorage()
+    storage.put("events/gone/orig/a.jpg", b"1", "image/jpeg")
+    monkeypatch.setattr("builtins.input", lambda *_: "n")
+    assert _run(["delete-event", "gone", "--storage-only"], pool, storage=storage) == 1
+    assert storage.objects
+
+
+def test_index_help_documents_no_face_in_indexed(capsys):
+    assert main(["index", "--help"]) == 0
+    assert "includes" in capsys.readouterr().out.replace("\n", " ")
+
+
+def test_keys_do_not_change_when_other_files_are_added(conn, pool, event, tmp_path, capsys):
+    _jpg(tmp_path / "a b.jpg", (64, 48))
+    storage = InMemoryStorage()
+    engine = _engine((64, 48), (80, 60))
+    assert _run(["index", event, str(tmp_path)], pool, engine, storage) == 0
+    first_keys = [k for k, _ in _photos(conn, event)]
+    puts = len(storage.put_calls)
+    _jpg(tmp_path / "a_b.jpg", (80, 60))  # sanitises to the same readable name
+    _jpg(tmp_path / "unrelated.jpg", (90, 70))
+    capsys.readouterr()
+    assert _run(["index", event, str(tmp_path)], pool, engine, storage) == 0
+    assert "indexed=2 skipped=1" in capsys.readouterr().out
+    keys = [k for k, _ in _photos(conn, event)]
+    assert len(keys) == 3 and set(first_keys) <= set(keys)
+    assert all(k in storage.objects for k in keys)
+    assert len(storage.put_calls) == puts + 4  # only the two new files uploaded
+    assert len([k for k, _ in storage.put_calls if k in first_keys]) == 1
+
+
+def test_photo_name_depends_only_on_own_path(tmp_path):
+    _jpg(tmp_path / "a b.jpg")
+    before = photo_names(tmp_path)
+    _jpg(tmp_path / "a_b.jpg")
+    _jpg(tmp_path / "sub" / "z.jpg")
+    after = photo_names(tmp_path)
+    for path, name in before.items():
+        assert after[path] == name
+    by_rel = {p.name: n for p, n in after.items()}
+    assert by_rel["a_b.jpg"] == "a_b.jpg"  # unchanged names stay readable
+    assert by_rel["a b.jpg"].startswith("a_b-") and by_rel["a b.jpg"] != "a_b.jpg"
+
+
+def test_name_that_looks_like_a_hash_suffix_is_still_distinct(tmp_path):
+    _jpg(tmp_path / "a b.jpg")
+    suffixed = photo_names(tmp_path)[tmp_path / "a b.jpg"]
+    _jpg(tmp_path / suffixed)  # a real file literally named like the generated key
+    names = photo_names(tmp_path)
+    assert len(set(names.values())) == 2
 
 
 def test_missing_r2_config_names_variables_not_values(pool, event, tmp_path, monkeypatch, capsys):

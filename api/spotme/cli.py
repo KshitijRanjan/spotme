@@ -17,6 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import psycopg.errors
+from botocore.exceptions import BotoCoreError, ClientError
 
 from spotme import db, repo
 from spotme.config import get_settings
@@ -69,26 +70,32 @@ def _short_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
-def photo_names(folder: Path) -> dict[Path, str]:
-    """Map each photo under `folder` to its URL-safe object name.
+_HASH_LIKE = re.compile(r"-[0-9a-f]{8}$")
 
-    Each path segment is reduced to [A-Za-z0-9._-] and the segments are joined with `__`.
-    When different files end up with the same name, every one of them gets a short hash of
-    its original relative path before the extension, so names stay deterministic.
+
+def object_name(rel: str) -> str:
+    """URL-safe object name derived from one file's own relative posix path only.
+
+    Names that sanitising leaves untouched (single segment, only [A-Za-z0-9._-], not already
+    ending in `-<8 hex>`) stay readable. Anything else is sanitised, segments joined with
+    `__`, and gets `-<sha256(rel)[:8]>` before the extension, so a key never depends on which
+    other files are in the folder and a changed name cannot equal an unchanged one.
     """
+    segments = rel.split("/")
+    joined = "__".join(_UNSAFE.sub("_", seg) for seg in segments)
+    stem, dot, ext = joined.rpartition(".")
+    if not dot:
+        stem, ext = joined, ""
+    unchanged = len(segments) == 1 and joined == rel and not _HASH_LIKE.search(stem)
+    if unchanged:
+        return joined
+    return f"{stem}-{_short_hash(rel)}{dot}{ext}"
+
+
+def photo_names(folder: Path) -> dict[Path, str]:
+    """Map each photo under `folder` to its object name (see `object_name`)."""
     folder = Path(folder)
-    base: dict[Path, tuple[str, str]] = {}
-    for p in _scan(folder):
-        rel = p.relative_to(folder).as_posix()
-        base[p] = (rel, "__".join(_UNSAFE.sub("_", seg) for seg in rel.split("/")))
-    counts = Counter(name for _rel, name in base.values())
-    names: dict[Path, str] = {}
-    for p, (rel, name) in base.items():
-        if counts[name] > 1:
-            stem, dot, ext = name.rpartition(".")
-            name = f"{stem}-{_short_hash(rel)}{dot}{ext}"
-        names[p] = name
-    return names
+    return {p: object_name(p.relative_to(folder).as_posix()) for p in _scan(folder)}
 
 
 # -- indexing ----------------------------------------------------------------------------
@@ -116,6 +123,16 @@ def _index_one(path, name, slug, event_id, pool, engine, storage) -> str:
     if added is None:  # another run indexed it meanwhile
         return SKIPPED
     return INDEXED if faces else NO_FACE
+
+
+def _friendly(exc: Exception) -> str:
+    """One-line, secret-free description of a database/storage failure."""
+    if isinstance(exc, psycopg.OperationalError):
+        return "database unreachable or unavailable"
+    if isinstance(exc, (BotoCoreError, ClientError)):
+        code = exc.response.get("Error", {}).get("Code") if isinstance(exc, ClientError) else None
+        return f"storage error: {code or type(exc).__name__}"
+    return _reason(exc)
 
 
 def _reason(exc: Exception) -> str:
@@ -201,25 +218,35 @@ def cmd_delete_event(args, pool, _engine, storage) -> int:
     with pool.connection() as conn:
         event = repo.get_event(conn, args.slug)
         count = repo.photo_count(conn, event.id) if event else 0
-    if event is None:
-        raise CliError(f"no event with slug {args.slug!r}")
-    prefix = f"events/{event.slug}/"
-    if not args.yes:
-        answer = input(
+    prefix = f"events/{args.slug}/"
+    if args.storage_only:
+        if event is not None:
+            raise CliError(
+                f"event {args.slug!r} still exists; run without --storage-only to delete it"
+            )
+        question = f"Delete all stored files under {prefix}? This cannot be undone. [y/N] "
+    else:
+        if event is None:
+            raise CliError(
+                f"no event with slug {args.slug!r} "
+                "(if its DB rows are already gone, use --storage-only)"
+            )
+        question = (
             f"Delete event {event.slug!r} ({event.name}), its {count} photo(s) and all stored "
             f"files under {prefix}? This cannot be undone. [y/N] "
         )
-        if answer.strip().lower() not in ("y", "yes"):
-            raise CliError("aborted, nothing deleted")
-    with pool.connection() as conn:
-        repo.delete_event(conn, event.slug)
-    print(f"deleted event {event.slug!r} and {count} photo(s) from the database")
+    if not args.yes and input(question).strip().lower() not in ("y", "yes"):
+        raise CliError("aborted, nothing deleted")
+    if not args.storage_only:
+        with pool.connection() as conn:
+            repo.delete_event(conn, event.slug)
+        print(f"deleted event {event.slug!r} and {count} photo(s) from the database")
     try:
         storage.delete_prefix(prefix)
     except Exception as e:
         raise CliError(
-            f"database rows are gone but deleting storage prefix {prefix} failed "
-            f"({_reason(e)}); remove it manually"
+            f"deleting storage prefix {prefix} failed ({_friendly(e)}); fix the problem and run "
+            f"`spotme delete-event {args.slug} --storage-only`"
         ) from None
     print(f"deleted storage prefix {prefix}")
     return 0
@@ -258,7 +285,8 @@ def build_parser() -> argparse.ArgumentParser:
     i = sub.add_parser(
         "index",
         help="upload and index every photo under a folder (idempotent)",
-        epilog="Prints `indexed=N skipped=N no_face=N failed=N`; exits 1 if any file failed.",
+        epilog="Prints `indexed=N skipped=N no_face=N failed=N`; `indexed` includes the `no_face` "
+        "photos (stored but not searchable). Exits 1 if any file failed.",
     )
     i.add_argument("slug", type=_slug_arg)
     i.add_argument("folder")
@@ -269,6 +297,11 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("delete-event", help="delete an event, its photos and stored files")
     d.add_argument("slug", type=_slug_arg)
     d.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    d.add_argument(
+        "--storage-only",
+        action="store_true",
+        help="only delete the stored files (retry after the DB rows were already deleted)",
+    )
     d.set_defaults(func=cmd_delete_event, needs_storage=True)
     return p
 
@@ -279,6 +312,10 @@ def _build_engine() -> FaceEngine:
         from spotme.engine import FaceEmbedding, FakeEngine, seeded_vector
         from spotme.main import FAKE_FACE_SEED
 
+        print(
+            "FAKE ENGINE: all photos get the same face vector - test use only",
+            file=sys.stderr,
+        )
         face = FaceEmbedding(seeded_vector(FAKE_FACE_SEED), area=1.0)
         return FakeEngine(lambda _image: [face], ready=True)
     if kind != "onnx":
@@ -362,6 +399,9 @@ def main(argv=None, *, engine=None, storage=None, pool=None) -> int:
     except CliError as e:
         print(f"spotme: error: {e}", file=sys.stderr)
         return e.code
+    except (psycopg.OperationalError, BotoCoreError, ClientError) as e:
+        print(f"spotme: error: {_friendly(e)}", file=sys.stderr)
+        return 1
     finally:
         if own_pool:
             pool.close()
