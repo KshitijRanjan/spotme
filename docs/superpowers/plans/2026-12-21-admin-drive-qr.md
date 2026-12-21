@@ -204,6 +204,7 @@ Failure modes the spec implies but no single task obviously covers (each has a t
 
 **Files:** `docs/runbook.md` (final), `docs/admin-setup.md` (verified commands)
 
+- [ ] **Step 0 (before the merge in Step 2):** apply migration 003 to the production Neon DB: from `api/`, `DATABASE_URL=<neon url from the secret store, never echoed> .venv/bin/python -m spotme.cli list` (runs `migrate()`; additive, safe for the running revision), then verify with a SELECT on `information_schema.columns` that `events` has `drive_folder_id`, `expires_at`, `ended_at` and that `import_jobs` exists. The API never migrates at boot: merging first makes every guest event page and find-me return 500.
 - [ ] **Step 1:** Owner/controller: enable Drive API, create API key (restricted to Drive API), secrets `spotme-drive-api-key` and `spotme-admin-secret`, IAM, Scheduler — per `docs/admin-setup.md`, each cloud-mutating command shown to the owner first.
 - [ ] **Step 2:** Merge the feature branch to `main` with owner approval; deploy workflow updates the service and both jobs; verify `gcloud run jobs describe spotme-import`.
 - [ ] **Step 3:** Owner creates the `spotme-admin` Worker + Access policy; verify unauthenticated request to the admin URL is blocked, owner email code works, and `curl` to the Cloud Run `/admin/events` without the secret returns 401/404.

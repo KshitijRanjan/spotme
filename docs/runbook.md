@@ -103,7 +103,7 @@ PID 1, baked weights sha256-correct, real ONNX engine ready within 90 s).
 | Deployer service account | `spotme-deployer@wedding-management-480322.iam.gserviceaccount.com` — `roles/artifactregistry.writer` on repo `spotme`, `roles/run.developer` on the project, `roles/iam.serviceAccountUser` on `spotme-runtime` |
 | Secret Manager (version `latest`) | `spotme-database-url` -> `DATABASE_URL`, `spotme-r2-access-key-id` -> `R2_ACCESS_KEY_ID`, `spotme-r2-secret-access-key` -> `R2_SECRET_ACCESS_KEY` |
 | Enabled APIs | `run`, `artifactregistry`, `secretmanager`, `iamcredentials` |
-| Database | Neon Postgres 18 (eu-central-1), pgvector 0.8.7, already migrated |
+| Database | Neon Postgres 18 (eu-central-1), pgvector 0.8.7. Migration 003 (admin/Drive/expiry columns, `import_jobs`) must be applied BEFORE the admin-drive-qr branch is merged: the API does not migrate at boot (see `docs/admin-setup.md`, Step 0) |
 
 Plain env set by the workflow: `SPOTME_ENGINE=onnx`, `RATE_LIMIT=10/minute`, `TRUST_PROXY=1`,
 `R2_ENDPOINT_URL=https://f39e02c31df4154248419de87df48e04.r2.cloudflarestorage.com` (no bucket in

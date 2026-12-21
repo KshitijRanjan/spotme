@@ -12,8 +12,23 @@ Each step is marked **Owner** (needs your Google/Cloudflare login or console) or
 > - `CLOUD_RUN_IMPORT_JOB` is set on the service only when BOTH secrets exist (the import Job needs the Drive key);
 > - a check that fails for any reason other than not-found / permission-denied fails the workflow (no silent skip).
 >
-> So create the secrets (steps 2-3) and the IAM bindings (step 4) **before** the deploy in step 5. Production keeps working
-> in the meantime. The workflow's own check runs as `spotme-deployer`, which needs metadata read access to the secrets
+> **Step 0 (before anything is merged to `main`): apply database migration 003 to the production Neon database.**
+> The API never migrates at boot, and the new code selects the columns `drive_folder_id`, `expires_at`, `ended_at`
+> on every event read. If `main` deploys before the migration, every guest event page and find-me answers 500.
+> The migration is additive (`ADD COLUMN IF NOT EXISTS`, a new table and a partial index) and safe for the revision
+> that is running now, so applying it early breaks nothing. From `api/`, with the Neon connection string supplied from
+> your secret store (never echo or paste it):
+>
+> ```bash
+> DATABASE_URL="$(<read it from your secret store>)" .venv/bin/python -m spotme.cli list   # `list` runs migrate()
+> # then check, with the same connection string:
+> #   SELECT column_name FROM information_schema.columns WHERE table_name = 'events'
+> #     AND column_name IN ('drive_folder_id','expires_at','ended_at');   -- expect 3 rows
+> #   SELECT to_regclass('import_jobs');                                  -- expect import_jobs
+> ```
+>
+> Then create the secrets (steps 2-3) and the IAM bindings (step 4) **before** the deploy in step 5. Until the merge,
+> production keeps running the old revision unchanged (the migration is additive). The workflow's own check runs as `spotme-deployer`, which needs metadata read access to the secrets
 > (step 4a); without it the workflow reads "not set up yet" even when the secret exists.
 
 ```bash
@@ -57,15 +72,8 @@ openssl rand -hex 32 | tr -d '\n' | gcloud secrets create spotme-admin-secret --
   --data-file=- --replication-policy=automatic
 ```
 
-The **same value** must later be set as the `ADMIN_SECRET` secret of the `spotme-admin` Worker (part 9 documents the
-Worker side). Hand it over by piping, so it never prints and is never in shell history or the clipboard
-(run from `web/`). The `-c wrangler.admin.jsonc` is essential: without it wrangler uses `wrangler.jsonc`, i.e. the
-**public guest Worker** `spotme`, which must never hold the secret:
-
-```bash
-gcloud secrets versions access latest --secret spotme-admin-secret --project wedding-management-480322 \
-  | npx --yes wrangler@4.176.2 secret put ADMIN_SECRET -c wrangler.admin.jsonc
-```
+The **same value** must later be set as the `ADMIN_SECRET` secret of the `spotme-admin` Worker: that is done in
+part 9b, after the Worker exists (it is created in 9a). Do not run `wrangler secret put` before then.
 
 ## 4. IAM (Owner, or Controller with owner's OK)
 
