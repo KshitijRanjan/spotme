@@ -109,3 +109,19 @@ test("PWA manifest and icons are served and linked", async ({ page, request }) =
   expect(sizes).toEqual(expect.arrayContaining(["192x192:any", "512x512:any", "512x512:maskable"]));
   for (const i of m.icons) expect((await request.get(i.src)).ok()).toBe(true);
 });
+
+test("share dialog shows a QR code", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(`/e/${SLUG}`);
+  const share = page.getByRole("button", { name: "Share this event" });
+  await share.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("svg")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Copy link" })).toBeVisible();
+  if (process.env.SHOT_DIR) await page.waitForTimeout(800);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/share-375.png` });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(share).toBeFocused();
+});

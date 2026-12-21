@@ -6,7 +6,9 @@ import EventNotFound from "./EventNotFound";
 import Camera from "./Camera";
 import DownloadAll from "./DownloadAll";
 import ResultsGrid from "./ResultsGrid";
+import ShareDialog from "./ShareDialog";
 import { ErrorState } from "./states";
+import { eventUrl } from "@/lib/qr";
 
 type Phase =
   | { name: "idle" }
@@ -21,6 +23,7 @@ export default function EventView({ slug }: { slug: string }) {
   const [ev, setEv] = useState<EventState>({ kind: "loading" });
   const [phase, setPhase] = useState<Phase>({ name: "idle" });
   const [attempt, setAttempt] = useState(0);
+  const [sharing, setSharing] = useState(false);
   // Selfie lives only in memory: never persisted, dropped on retake/unmount.
   const selfie = useRef<Blob | null>(null);
 
@@ -111,6 +114,12 @@ export default function EventView({ slug }: { slug: string }) {
         {phase.name === "error" && <ErrorState code={phase.code} onRetake={retake} onRetry={retry} />}
       </div>
       <p className="privacy">Your selfie is processed instantly and never stored.</p>
+      {(phase.name === "idle" || phase.name === "results" || phase.name === "error") && (
+        <button type="button" className="btn btn-secondary" aria-label="Share this event" onClick={() => setSharing(true)}>
+          Share
+        </button>
+      )}
+      {sharing && <ShareDialog url={eventUrl(slug)} name={ev.event.name} onClose={() => setSharing(false)} />}
     </div>
   );
 }

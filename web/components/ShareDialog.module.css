@@ -1,0 +1,14 @@
+.backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(31, 30, 29, 0.6); display: grid; place-items: center; padding: 12px; overflow-y: auto; }
+.dialog { position: relative; display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 420px; max-height: 100%; overflow-y: auto; box-shadow: var(--shadow-float); }
+.title { margin: 0; font-family: var(--font-serif); font-size: 1.6rem; line-height: 1.2; padding-right: 48px; }
+.sub { margin: 0; color: var(--muted); }
+.name { margin: 0; font-weight: 600; }
+.qr { width: 100%; max-width: 280px; margin: 0 auto; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
+.qr svg { display: block; width: 100%; height: auto; }
+.qrEmpty { aspect-ratio: 1; }
+.link { margin: 0; text-align: center; font-size: 0.85rem; color: var(--muted); word-break: break-all; }
+.actions { display: flex; flex-direction: column; gap: 8px; }
+.actions > * { min-height: 48px; }
+.live { margin: 0; min-height: 1.2em; text-align: center; color: var(--muted); font-size: 0.95rem; }
+.error { margin: 0; color: #9b2c1c; text-align: center; }
+.hidden { position: fixed; left: -9999px; top: 0; opacity: 0; }
