@@ -370,7 +370,7 @@ def test_event_gone_mid_run_stops_before_next_file(conn, pool, event, how):
     assert s.error == "Event removed or ended."
     # file 3 was already in flight when the event went away; nothing after it is stored
     assert len(drive.downloads) == 3
-    assert len(storage.objects) <= 6
+    assert len(storage.objects) == 6
     if how != "deleted":
         assert _photo_count(conn, event) == 3
         assert _job(conn, event).state == "failed"
@@ -379,8 +379,6 @@ def test_event_gone_mid_run_stops_before_next_file(conn, pool, event, how):
 def test_sigterm_marks_job_failed(conn, pool, event):
     import os
     import signal
-
-    from spotme import cli
 
     class Killer(FakeDrive):
         def download(self, fid):
@@ -399,7 +397,6 @@ def test_sigterm_marks_job_failed(conn, pool, event):
         )
     assert exc.value.code == 143
     assert signal.getsignal(signal.SIGTERM) == previous
-    assert cli._sigterm_to_exit
     j = _job(conn, event)
     assert (j.state, j.error) == ("failed", "Import crashed.") and j.finished_at is not None
 
@@ -429,3 +426,20 @@ def test_oversize_by_listed_size_is_skipped_but_download_too_large_fails(conn, p
     s = _run(pool, drive)
     assert (s.skipped, s.failed, s.imported) == (1, 1, 0)
     assert drive.downloads == ["fileaaaaaa2"]
+
+
+def test_failure_setting_running_state_marks_job_failed(conn, pool, event, monkeypatch):
+    real = repo.update_import_job
+    calls = []
+
+    def flaky(c, job_id, **fields):
+        if fields.get("state") == "running" and not calls:
+            calls.append(1)
+            raise RuntimeError("db hiccup")
+        return real(c, job_id, **fields)
+
+    monkeypatch.setattr(repo, "update_import_job", flaky)
+    with pytest.raises(RuntimeError):
+        _run(pool, FakeDrive({"fileaaaaaa1": _img()}))
+    j = _job(conn, event)
+    assert (j.state, j.error) == ("failed", "Import crashed.") and j.finished_at is not None

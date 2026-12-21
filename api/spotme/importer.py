@@ -112,7 +112,6 @@ def run_import(
             raise LookupError(slug)
         if job_id is None:
             job_id = repo.start_import_job(conn, event.id)
-        repo.update_import_job(conn, job_id, state="running", started_at=now())
 
     counts = {"imported": 0, "skipped": 0, "no_face": 0, "failed": 0}
     total = 0
