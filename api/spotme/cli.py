@@ -15,6 +15,7 @@ import sys
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
+from uuid import UUID
 
 import psycopg.errors
 from botocore.exceptions import BotoCoreError, ClientError
@@ -123,6 +124,30 @@ def _index_one(path, name, slug, event_id, pool, engine, storage) -> str:
     if added is None:  # another run indexed it meanwhile
         return SKIPPED
     return INDEXED if faces else NO_FACE
+
+
+def cmd_import_drive(args, pool, engine, storage) -> int:
+    from spotme.importer import run_import
+
+    job_id = None
+    if args.job_id:
+        try:
+            job_id = UUID(args.job_id)
+        except ValueError:
+            raise CliError(f"invalid job id {args.job_id!r}", 2) from None
+    try:
+        s = run_import(
+            args.slug, pool=pool, engine=engine, storage=storage, drive=args.drive, job_id=job_id
+        )
+    except LookupError:
+        raise CliError(f"no event with slug {args.slug!r}") from None
+    except repo.ImportAlreadyRunning:
+        raise CliError(f"an import for {args.slug!r} is already running") from None
+    print(f"imported={s.imported} skipped={s.skipped} no_face={s.no_face} failed={s.failed}")
+    if s.error:
+        print(f"spotme: import failed: {s.error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _friendly(exc: Exception) -> str:
@@ -292,6 +317,17 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("folder")
     i.set_defaults(func=cmd_index, needs_engine=True, needs_storage=True)
 
+    g = sub.add_parser(
+        "import-drive",
+        help="import the event's Google Drive folder (idempotent; needs DRIVE_API_KEY)",
+        epilog="Prints `imported=N skipped=N no_face=N failed=N` (`imported` includes `no_face`). "
+        "Exits 0 when the job finished (even if some files failed), 1 when it failed "
+        "(folder error, event ended or removed, already running).",
+    )
+    g.add_argument("slug", type=_slug_arg)
+    g.add_argument("--job-id", help="existing queued import job to run (set by the API)")
+    g.set_defaults(func=cmd_import_drive, needs_engine=True, needs_storage=True, needs_drive=True)
+
     sub.add_parser("list", help="list events").set_defaults(func=cmd_list)
 
     d = sub.add_parser("delete-event", help="delete an event, its photos and stored files")
@@ -348,7 +384,16 @@ def _build_storage() -> Storage:
     return R2Storage(s)
 
 
-def main(argv=None, *, engine=None, storage=None, pool=None) -> int:
+def _build_drive():
+    from spotme.drive import DriveClient
+
+    key = get_settings().drive_api_key
+    if not key:
+        raise CliError("DRIVE_API_KEY is not set")
+    return DriveClient(key)
+
+
+def main(argv=None, *, engine=None, storage=None, pool=None, drive=None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -389,6 +434,8 @@ def main(argv=None, *, engine=None, storage=None, pool=None) -> int:
             own_pool = True
         with pool.connection() as conn:
             db.migrate(conn)
+        if getattr(args, "needs_drive", False):
+            args.drive = drive or _build_drive()
         if getattr(args, "needs_engine", False):
             engine = engine or _build_engine()
             if not engine.ready:

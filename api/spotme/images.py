@@ -75,3 +75,24 @@ def load_image(
     if max_side is not None and max(img.size) > max_side:
         img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     return img
+
+
+ORIGINAL_MAX_SIDE = 2560
+ORIGINAL_JPEG_QUALITY = 88
+
+
+def encode_original(image: Image.Image) -> tuple[bytes, str]:
+    """JPEG-encode an already loaded (RGB, oriented) image. No metadata is written."""
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=ORIGINAL_JPEG_QUALITY, progressive=False)
+    return buf.getvalue(), "image/jpeg"
+
+
+def downsize_original(data: bytes, max_side: int = ORIGINAL_MAX_SIDE) -> tuple[bytes, str]:
+    """Decode safely (pixel cap, EXIF orientation applied), shrink so the longest side is
+    <= max_side, and re-encode as JPEG q88. EXIF/GPS is stripped; HEIC becomes JPEG.
+
+    Raises ImageError for corrupt or unsupported bytes.
+    """
+    img = load_image(data, "image/jpeg", max_bytes=None, max_side=max_side)
+    return encode_original(img)
