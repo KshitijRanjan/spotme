@@ -13,7 +13,8 @@ jobs:
         working-directory: api
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        # pinned: pgvector >= 0.8 is required for hnsw.iterative_scan (spotme/search.py)
+        image: pgvector/pgvector:0.8.0-pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_HOST_AUTH_METHOD: trust
