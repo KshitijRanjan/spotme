@@ -18,7 +18,10 @@ ALLOWED_CONTENT_TYPES = {
 _ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "HEIF"}
 MAX_BYTES = 10 * 1024 * 1024
 MAX_SIDE = 1600
-MAX_PIXELS = 100_000_000  # decompression-bomb guard
+MAX_PIXELS = 100_000_000  # decompression-bomb guard (bulk indexing of event photos)
+# Selfie uploads on Cloud Run (2 GiB, up to 4 concurrent requests): 50 MP still admits 48 MP
+# phone photos but caps one decoded RGB frame at ~150 MB instead of ~300 MB.
+SELFIE_MAX_PIXELS = 50_000_000
 
 
 class ImageError(Exception):
@@ -36,13 +39,16 @@ def load_image(
     content_type: str,
     max_bytes: int | None = MAX_BYTES,
     max_side: int | None = MAX_SIDE,
+    max_pixels: int | None = None,
 ) -> Image.Image:
     """Return an RGB, EXIF-oriented image, downscaled so its longest side <= max_side.
 
     The declared content type must be allowed, but the actual bytes decide the
     format (phones/browsers often mislabel HEIC); bytes that are not an allowed
-    format are rejected as bad_type. None disables the size/downscale limits.
+    format are rejected as bad_type. None disables the size/downscale limits;
+    `max_pixels=None` means the module default MAX_PIXELS.
     """
+    pixel_cap = MAX_PIXELS if max_pixels is None else max_pixels
     if _normalise(content_type) not in ALLOWED_CONTENT_TYPES:
         raise ImageError("bad_type")
     if max_bytes is not None and len(data) > max_bytes:
@@ -51,7 +57,7 @@ def load_image(
         img = Image.open(io.BytesIO(data))
         if img.format not in _ALLOWED_FORMATS:
             raise ImageError("bad_type")
-        if img.width * img.height > MAX_PIXELS:
+        if img.width * img.height > pixel_cap:
             raise ImageError("corrupt", "image dimensions too large")
         img.load()
         img = ImageOps.exif_transpose(img)

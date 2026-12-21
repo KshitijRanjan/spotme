@@ -167,6 +167,30 @@ def test_download_models_verifies_sha256(tmp_path, monkeypatch):
     assert not list(out.glob("*.part"))
 
 
+def test_download_models_uses_timeout_and_world_readable_mode(tmp_path, monkeypatch):
+    import hashlib
+    import stat
+
+    from spotme.engine import onnx_engine as oe
+
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"weights")
+    good = hashlib.sha256(b"weights").hexdigest()
+    monkeypatch.setattr(oe, "MODEL_FILES", (oe.ModelFile("m.onnx", src.as_uri(), good, "MIT"),))
+    seen = {}
+    real = oe.urllib.request.urlopen
+
+    def spy(url, *a, **kw):
+        seen.update(kw)
+        return real(url, *a, **kw)
+
+    monkeypatch.setattr(oe.urllib.request, "urlopen", spy)
+    oe.download_models(tmp_path / "models")
+    assert seen.get("timeout") == oe.DOWNLOAD_TIMEOUT == 60
+    # baked into the image as root, read by a non-root user: must not stay mkstemp's 0600
+    assert stat.S_IMODE((tmp_path / "models" / "m.onnx").stat().st_mode) == 0o644
+
+
 @pytest.mark.model
 @needs_model
 def test_onnx_larger_det_max_side_finds_small_face_in_big_group_photo():

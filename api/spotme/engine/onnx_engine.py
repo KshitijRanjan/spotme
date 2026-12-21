@@ -47,6 +47,7 @@ RECOGNISER = ModelFile(
     licence="Apache-2.0",
 )
 MODEL_FILES: tuple[ModelFile, ...] = (DETECTOR, RECOGNISER)
+DOWNLOAD_TIMEOUT = 60  # seconds per socket operation (connect / each read)
 
 
 def _sha256(path: Path) -> str:
@@ -65,6 +66,7 @@ def download_models(model_dir: Path) -> None:
     """Download every pinned model file into `model_dir`, verifying sha256.
 
     Existing files with the right hash are kept; a hash mismatch raises and leaves no file.
+    Files end up mode 0644 (the Docker image downloads as root and runs as a non-root user).
     """
     model_dir = Path(model_dir)
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -75,12 +77,16 @@ def download_models(model_dir: Path) -> None:
         fd, tmp_name = tempfile.mkstemp(dir=model_dir, suffix=".part")
         tmp = Path(tmp_name)
         try:
-            with os.fdopen(fd, "wb") as out, urllib.request.urlopen(spec.url) as resp:  # noqa: S310
+            with (
+                os.fdopen(fd, "wb") as out,
+                urllib.request.urlopen(spec.url, timeout=DOWNLOAD_TIMEOUT) as resp,  # noqa: S310
+            ):
                 while chunk := resp.read(1 << 20):
                     out.write(chunk)
             digest = _sha256(tmp)
             if digest != spec.sha256:
                 raise RuntimeError(f"sha256 mismatch for {spec.name}: {digest}")
+            tmp.chmod(0o644)  # mkstemp creates 0600
             tmp.replace(dest)
         finally:
             tmp.unlink(missing_ok=True)

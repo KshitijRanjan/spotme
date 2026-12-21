@@ -320,3 +320,12 @@ def test_selfie_bytes_not_written_to_disk(conn, event_id, make_client):
     assert [p["id"] for p in r.json()["photos"]] == [str(pid)]
     assert spooled, "multipart parser did not use SpooledTemporaryFile (test would be vacuous)"
     assert not any(f._rolled for f in spooled)
+
+
+def test_selfie_pixel_cap_applies_to_find_me(event_id, make_client, monkeypatch):
+    from spotme import routes
+
+    monkeypatch.setattr(routes, "SELFIE_MAX_PIXELS", 100)
+    r = upload(make_client())
+    assert r.status_code == 400
+    assert r.json() == {"error": "corrupt"}

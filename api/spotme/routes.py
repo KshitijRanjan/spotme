@@ -18,7 +18,7 @@ from starlette.middleware.cors import CORSMiddleware
 from spotme import repo, search
 from spotme.config import Settings
 from spotme.engine import FaceEngine
-from spotme.images import MAX_BYTES, ImageError, load_image
+from spotme.images import MAX_BYTES, SELFIE_MAX_PIXELS, ImageError, load_image
 
 log = logging.getLogger("spotme")
 
@@ -122,7 +122,7 @@ def create_app(settings: Settings, engine: FaceEngine, pool: Any) -> FastAPI:
             conn.execute("SELECT 1")
 
     def _match(data: bytes, content_type: str, event_id) -> list:
-        img = load_image(data, content_type, max_bytes=MAX_BYTES)
+        img = load_image(data, content_type, max_bytes=MAX_BYTES, max_pixels=SELFIE_MAX_PIXELS)
         faces = engine.embed_faces(img)
         if not faces:
             raise ApiError(422, "no_face")

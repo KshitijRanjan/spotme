@@ -121,3 +121,14 @@ def test_decompression_bomb_is_corrupt(jpeg_bytes, monkeypatch):
     with pytest.raises(ImageError) as e:
         load_image(jpeg_bytes, "image/jpeg")
     assert e.value.code == "corrupt"
+
+
+def test_max_pixels_argument_overrides_default(jpeg_bytes):
+    with pytest.raises(ImageError) as e:
+        load_image(jpeg_bytes, "image/jpeg", max_pixels=100)
+    assert e.value.code == "corrupt"
+    assert load_image(jpeg_bytes, "image/jpeg", max_pixels=64 * 32).size == (64, 32)
+
+
+def test_selfie_pixel_cap_is_below_bulk_cap():
+    assert images.SELFIE_MAX_PIXELS == 50_000_000 < images.MAX_PIXELS

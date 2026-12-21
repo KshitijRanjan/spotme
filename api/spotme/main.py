@@ -14,12 +14,13 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from spotme import db
 from spotme.config import get_settings
 from spotme.db import get_pool
 from spotme.engine import FaceEmbedding, FaceEngine, FakeEngine, seeded_vector
 from spotme.routes import create_app
 
-__all__ = ["create_app", "create_app_from_env", "FAKE_FACE_SEED"]
+__all__ = ["create_app", "create_app_from_env", "startup_checks", "FAKE_FACE_SEED"]
 
 log = logging.getLogger("spotme")
 
@@ -53,8 +54,28 @@ def _build_engine() -> FaceEngine:
     return engine
 
 
+def startup_checks(pool) -> None:
+    """Log loudly (ERROR) if the database is unusable for search, e.g. pgvector < 0.8.
+
+    Never raises: a failed check must not stop the process from serving /health (which
+    reports the DB itself). Migrations are NOT applied here: every `spotme` CLI command runs
+    `db.migrate()` first, a deliberate owner step.
+    """
+    try:
+        with pool.connection(timeout=30) as conn:
+            db.check_pgvector(conn)
+    except RuntimeError as e:  # our own check: message is safe to log
+        log.error("startup check failed: %s", e)
+    except Exception as e:  # driver errors: class name only (no DSN fragments in logs)
+        log.error("startup check failed: %s", type(e).__name__)
+
+
 def create_app_from_env() -> FastAPI:
-    return create_app(get_settings(), _build_engine(), get_pool())
+    pool = get_pool()
+    threading.Thread(
+        target=startup_checks, args=(pool,), name="startup-checks", daemon=True
+    ).start()
+    return create_app(get_settings(), _build_engine(), pool)
 
 
 _app: FastAPI | None = None
