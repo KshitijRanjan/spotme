@@ -9,7 +9,8 @@
     "serve:export": "node scripts/serve-export.mjs",
     "lint": "eslint .",
     "test": "vitest run",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "deploy:admin": "npx --yes wrangler@4.176.2 deploy -c wrangler.admin.jsonc"
   },
   "dependencies": {
     "fflate": "0.8.4",

@@ -4,8 +4,11 @@ import { afterEach } from "vitest";
 
 afterEach(() => cleanup());
 
-// jsdom does not implement media playback.
-Object.defineProperty(HTMLMediaElement.prototype, "play", {
-  configurable: true,
-  value: () => Promise.resolve(),
-});
+// jsdom does not implement media playback. (Absent in `@vitest-environment node`
+// test files such as adminWorker.test.ts.)
+if (typeof HTMLMediaElement !== "undefined") {
+  Object.defineProperty(HTMLMediaElement.prototype, "play", {
+    configurable: true,
+    value: () => Promise.resolve(),
+  });
+}

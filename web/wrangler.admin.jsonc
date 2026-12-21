@@ -1,0 +1,38 @@
+// Admin Worker `spotme-admin`: serves the same static export as the guest site
+// (`./out`, built by `npm run build`) and proxies `/api/*` to the Cloud Run admin
+// API with the `X-Admin-Secret` header. The whole workers.dev hostname of this
+// Worker sits behind Cloudflare Access (see docs/admin-setup.md, part 9).
+//
+// Deploy: `npm run deploy:admin` (runs `npx --yes wrangler@4.176.2 deploy -c wrangler.admin.jsonc`;
+// the wrangler version is pinned in that script text in package.json, wrangler is
+// deliberately not a dependency). `run_worker_first` as an array of patterns needs
+// wrangler >= 4.20.
+//
+// The guest Worker (`wrangler.jsonc`, name `spotme`) must never get ADMIN_SECRET.
+{
+  "name": "spotme-admin",
+  "main": "worker/admin-worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Preview URLs are separate hostnames; keep them off so the only way in is the
+  // Access-protected production workers.dev hostname.
+  "preview_urls": false,
+  "assets": {
+    "directory": "./out",
+    "binding": "ASSETS",
+    // `/api/*` does not match bare `/api`, so both are listed. Everything else is
+    // served from assets directly (the Worker still falls back to ASSETS).
+    "run_worker_first": ["/api", "/api/*"]
+  },
+  "vars": {
+    "API_BASE": "https://spotme-api-otuslmqeuq-ey.a.run.app",
+    // Filled in after the Access application exists (Task 25, docs/admin-setup.md part 9):
+    // team domain like `<team>.cloudflareaccess.com`, and the Application Audience (AUD) tag.
+    // While either is empty every /api request answers 503 admin_not_configured.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  }
+  // ADMIN_SECRET is a Worker secret, set with
+  //   ... | npx --yes wrangler@4.176.2 secret put ADMIN_SECRET -c wrangler.admin.jsonc
+  // It is never committed and never set on the guest Worker.
+}
