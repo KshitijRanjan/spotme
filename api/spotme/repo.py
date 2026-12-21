@@ -1,7 +1,7 @@
 """Events, photos and face vectors."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import numpy as np
@@ -16,10 +16,62 @@ class Event:
     slug: str
     name: str
     created_at: datetime
+    drive_folder_id: str | None = None
+    expires_at: datetime | None = None
+    ended_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ImportJob:
+    id: UUID
+    event_id: UUID
+    state: str
+    total: int
+    done: int
+    failed: int
+    skipped: int
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class ImportAlreadyRunning(Exception):
+    """An import for this event is already queued or running."""
+
+
+class EventEnded(Exception):
+    """The event was purged; it can never be extended or revived."""
+
+
+_EVENT_COLS = "id, slug, name, created_at, drive_folder_id, expires_at, ended_at"
+_JOB_COLS = (
+    "id, event_id, state, total, done, failed, skipped, error, created_at, started_at, finished_at"
+)
+JOB_STATES = ("queued", "running", "done", "failed")
+_JOB_UPDATABLE = (
+    "state",
+    "total",
+    "done",
+    "failed",
+    "skipped",
+    "error",
+    "started_at",
+    "finished_at",
+)
+STALE_JOB_INTERVAL = "6 hours"
 
 
 def _event(row) -> Event:
-    return Event(id=row[0], slug=row[1], name=row[2], created_at=row[3])
+    return Event(
+        id=row[0],
+        slug=row[1],
+        name=row[2],
+        created_at=row[3],
+        drive_folder_id=row[4],
+        expires_at=row[5],
+        ended_at=row[6],
+    )
 
 
 def create_event(conn: psycopg.Connection, slug: str, name: str) -> UUID:
@@ -31,16 +83,12 @@ def create_event(conn: psycopg.Connection, slug: str, name: str) -> UUID:
 
 
 def get_event(conn: psycopg.Connection, slug: str) -> Event | None:
-    row = conn.execute(
-        "SELECT id, slug, name, created_at FROM events WHERE slug = %s", (slug,)
-    ).fetchone()
+    row = conn.execute(f"SELECT {_EVENT_COLS} FROM events WHERE slug = %s", (slug,)).fetchone()
     return _event(row) if row else None
 
 
 def list_events(conn: psycopg.Connection) -> list[Event]:
-    rows = conn.execute(
-        "SELECT id, slug, name, created_at FROM events ORDER BY created_at, slug"
-    ).fetchall()
+    rows = conn.execute(f"SELECT {_EVENT_COLS} FROM events ORDER BY created_at, slug").fetchall()
     return [_event(r) for r in rows]
 
 
@@ -55,14 +103,18 @@ def add_photo(
     key: str,
     thumb_key: str,
     vectors: list[np.ndarray],
+    source_id: str | None = None,
 ) -> UUID | None:
-    """Insert a photo and its faces atomically; None if (event_id, key) already exists."""
+    """Insert a photo and its faces atomically.
+
+    None if (event_id, key) or (event_id, source_id) already exists.
+    """
     literals = [to_literal(v) for v in vectors]  # validate before touching the DB
     with conn.transaction():
         row = conn.execute(
-            "INSERT INTO photos (event_id, key, thumb_key) VALUES (%s, %s, %s) "
-            "ON CONFLICT (event_id, key) DO NOTHING RETURNING id",
-            (event_id, key, thumb_key),
+            "INSERT INTO photos (event_id, key, thumb_key, source_id) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT DO NOTHING RETURNING id",
+            (event_id, key, thumb_key, source_id),
         ).fetchone()
         if row is None:
             return None
@@ -87,3 +139,113 @@ def photo_count(conn: psycopg.Connection, event_id: UUID) -> int:
     return conn.execute("SELECT count(*) FROM photos WHERE event_id = %s", (event_id,)).fetchone()[
         0
     ]
+
+
+def photo_exists_by_source(conn: psycopg.Connection, event_id: UUID, source_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM photos WHERE event_id = %s AND source_id = %s", (event_id, source_id)
+    ).fetchone()
+    return row is not None
+
+
+def set_event_admin_fields(
+    conn: psycopg.Connection,
+    event_id: UUID,
+    drive_folder_id: str | None,
+    expires_at: datetime | None,
+) -> None:
+    with conn.transaction():
+        conn.execute(
+            "UPDATE events SET drive_folder_id = %s, expires_at = %s WHERE id = %s",
+            (drive_folder_id, expires_at, event_id),
+        )
+
+
+def extend_event(conn: psycopg.Connection, slug: str, days: int, now: datetime) -> datetime:
+    """New expires_at = max(expires_at or now, now) + days. Never revives an ended event."""
+    if not 1 <= days <= 365:
+        raise ValueError("days must be between 1 and 365")
+    with conn.transaction():
+        row = conn.execute(
+            "SELECT id, expires_at, ended_at FROM events WHERE slug = %s FOR UPDATE", (slug,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(slug)
+        event_id, expires_at, ended_at = row
+        if ended_at is not None:
+            raise EventEnded(slug)
+        new = max(expires_at or now, now) + timedelta(days=days)
+        conn.execute("UPDATE events SET expires_at = %s WHERE id = %s", (new, event_id))
+    return new
+
+
+def expired_events(conn: psycopg.Connection, now: datetime) -> list[Event]:
+    rows = conn.execute(
+        f"SELECT {_EVENT_COLS} FROM events "
+        "WHERE expires_at IS NOT NULL AND expires_at <= %s AND ended_at IS NULL "
+        "ORDER BY expires_at, slug",
+        (now,),
+    ).fetchall()
+    return [_event(r) for r in rows]
+
+
+def mark_ended(conn: psycopg.Connection, event_id: UUID, now: datetime) -> None:
+    with conn.transaction():
+        conn.execute(
+            "UPDATE events SET ended_at = %s WHERE id = %s AND ended_at IS NULL",
+            (now, event_id),
+        )
+
+
+def _job(row) -> ImportJob:
+    return ImportJob(*row)
+
+
+def start_import_job(conn: psycopg.Connection, event_id: UUID) -> UUID:
+    """Create a queued job; race-safe per event. Raises ImportAlreadyRunning."""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(event_id),))
+        conn.execute(
+            "UPDATE import_jobs SET state = 'failed', error = 'timed out', finished_at = now() "
+            "WHERE event_id = %s AND ("
+            f"(state = 'running' AND started_at < now() - interval '{STALE_JOB_INTERVAL}') OR "
+            f"(state = 'queued' AND created_at < now() - interval '{STALE_JOB_INTERVAL}'))",
+            (event_id,),
+        )
+        active = conn.execute(
+            "SELECT 1 FROM import_jobs WHERE event_id = %s AND state IN ('queued', 'running')",
+            (event_id,),
+        ).fetchone()
+        if active:
+            raise ImportAlreadyRunning(str(event_id))
+        row = conn.execute(
+            "INSERT INTO import_jobs (event_id, state) VALUES (%s, 'queued') RETURNING id",
+            (event_id,),
+        ).fetchone()
+    return row[0]
+
+
+def update_import_job(conn: psycopg.Connection, job_id: UUID, **fields) -> None:
+    unknown = set(fields) - set(_JOB_UPDATABLE)
+    if unknown:
+        raise ValueError(f"unknown import job fields: {sorted(unknown)}")
+    if "state" in fields and fields["state"] not in JOB_STATES:
+        raise ValueError(f"invalid state: {fields['state']!r}")
+    cols = [c for c in _JOB_UPDATABLE if c in fields]  # whitelisted names only
+    if not cols:
+        return
+    sets = ", ".join(f"{c} = %s" for c in cols)
+    with conn.transaction():
+        conn.execute(
+            f"UPDATE import_jobs SET {sets} WHERE id = %s",
+            [fields[c] for c in cols] + [job_id],
+        )
+
+
+def latest_import_job(conn: psycopg.Connection, event_id: UUID) -> ImportJob | None:
+    row = conn.execute(
+        f"SELECT {_JOB_COLS} FROM import_jobs WHERE event_id = %s "
+        "ORDER BY created_at DESC, id LIMIT 1",
+        (event_id,),
+    ).fetchone()
+    return _job(row) if row else None
