@@ -131,6 +131,26 @@ describe("getEvent", () => {
     expect(await getEvent("zz")).toBeNull();
   });
 
+  it("retries once after 503 then resolves, calling onWaking", async () => {
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(json(503, {}, { "Retry-After": "2" }))
+      .mockResolvedValueOnce(json(200, { slug: "a", name: "A" }));
+    configure({ fetchFn: f });
+    const onWaking = vi.fn();
+    expect(await getEvent("a", { onWaking })).toEqual({ slug: "a", name: "A" });
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(2000);
+    expect(onWaking).toHaveBeenCalledTimes(1);
+  });
+
+  it("503 then 503 is unavailable with no third attempt", async () => {
+    const f = vi.fn().mockResolvedValue(json(503, {}));
+    configure({ fetchFn: f });
+    expect(await errCode(getEvent("a"))).toBe("unavailable");
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
   it("throws unavailable on server/network failure", async () => {
     configure({ fetchFn: vi.fn().mockResolvedValue(json(500, { error: "internal" })) });
     expect(await errCode(getEvent("a"))).toBe("unavailable");

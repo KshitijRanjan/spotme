@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { encodeJpeg, prepareUpload } from "@/lib/image";
 import styles from "./Camera.module.css";
-
-const MAX_SIDE = 1280;
 
 type Props = { onCapture: (blob: Blob) => void };
 type Status = "starting" | "live" | "fallback";
@@ -17,6 +16,8 @@ export default function Camera({ onCapture }: Props) {
   const streamRef = useRef<MediaStream | null>(null);
   const [status, setStatus] = useState<Status>("starting");
   const [message, setMessage] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const capturedRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,32 +62,37 @@ export default function Camera({ onCapture }: Props) {
     };
   }, []);
 
-  const capture = useCallback(() => {
+  const capture = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth) return;
-    const scale = Math.min(1, MAX_SIDE / Math.max(video.videoWidth, video.videoHeight));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          setMessage("Couldn't capture the photo. Please try again.");
-          return;
-        }
-        stop(streamRef.current);
-        streamRef.current = null;
-        onCapture(blob);
-      },
-      "image/jpeg",
-      0.9,
-    );
+    if (!video || !video.videoWidth || capturedRef.current) return;
+    capturedRef.current = true;
+    const blob = await encodeJpeg(video, video.videoWidth, video.videoHeight);
+    if (!blob) {
+      capturedRef.current = false;
+      setMessage("Couldn't capture the photo. Please try again.");
+      return;
+    }
+    stop(streamRef.current);
+    streamRef.current = null;
+    onCapture(blob);
   }, [onCapture]);
 
-  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (file) onCapture(file);
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ""; // allow re-picking the same file after a retake
+    if (!file || capturedRef.current) return;
+    setUploadError("");
+    capturedRef.current = true;
+    const blob = await prepareUpload(file);
+    if (!blob) {
+      capturedRef.current = false;
+      setUploadError("That photo is too large — try another.");
+      return;
+    }
+    stop(streamRef.current);
+    streamRef.current = null;
+    onCapture(blob);
   }
 
   return (
@@ -118,6 +124,11 @@ export default function Camera({ onCapture }: Props) {
           aria-label="Upload a selfie"
         />
       </label>
+      {uploadError && (
+        <p role="alert" className={styles.notice}>
+          {uploadError}
+        </p>
+      )}
       {status !== "fallback" && message && (
         <p role="alert" className={styles.notice}>
           {message}

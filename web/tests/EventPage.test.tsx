@@ -27,6 +27,16 @@ describe("EventView", () => {
     expect(screen.getByText("Your selfie is processed instantly and never stored.")).toBeInTheDocument();
   });
 
+  it("shows a friendly waking-up state while the API retries", async () => {
+    vi.mocked(api.getEvent).mockImplementation((_slug, opts) => {
+      opts?.onWaking?.();
+      return new Promise(() => {});
+    });
+    render(<EventView slug="a" />);
+    expect(await screen.findByText(/getting things ready/i)).toBeInTheDocument();
+    expect(screen.queryByText(/having trouble connecting/i)).not.toBeInTheDocument();
+  });
+
   it("shows a retryable error when the API is unreachable", async () => {
     vi.mocked(api.getEvent).mockRejectedValue(new api.ApiError("unavailable"));
     render(<EventView slug="a" />);

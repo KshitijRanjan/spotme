@@ -69,13 +69,37 @@ function mapError(status: number, code: string | undefined): ApiError {
 }
 
 function retryDelayMs(res: Response): number {
+  // Retry-After may be 0, an HTTP-date, or garbage: anything that is not a
+  // positive number of seconds falls back to the default 5s. Capped at 10s.
   const raw = Number(res.headers.get("Retry-After"));
   const s = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RETRY_S;
   return Math.min(s, MAX_RETRY_S) * 1000;
 }
 
-export async function getEvent(slug: string): Promise<EventInfo | null> {
-  const res = await request(`/events/${encodeURIComponent(slug)}`);
+/**
+ * Sends a request; on 503 (model still loading) waits Retry-After then retries
+ * exactly once. A second 503 is `unavailable`.
+ */
+async function requestWithRetry(
+  path: string,
+  makeInit: () => RequestInit,
+  onWaking?: () => void,
+): Promise<Response> {
+  let res = await request(path, makeInit());
+  if (res.status === 503) {
+    onWaking?.();
+    await sleep(retryDelayMs(res));
+    res = await request(path, makeInit());
+    if (res.status === 503) throw new ApiError("unavailable");
+  }
+  return res;
+}
+
+export async function getEvent(
+  slug: string,
+  opts: { onWaking?: () => void } = {},
+): Promise<EventInfo | null> {
+  const res = await requestWithRetry(`/events/${encodeURIComponent(slug)}`, () => ({}), opts.onWaking);
   if (res.status === 404) return null;
   if (!res.ok) throw new ApiError("unavailable");
   try {
@@ -96,20 +120,11 @@ export async function warmUp(): Promise<void> {
 }
 
 export async function findMe(slug: string, blob: Blob): Promise<Photo[]> {
-  const send = () => {
+  const res = await requestWithRetry(`/events/${encodeURIComponent(slug)}/find-me`, () => {
     const form = new FormData();
     form.append("file", blob, "selfie.jpg");
-    return request(`/events/${encodeURIComponent(slug)}/find-me`, {
-      method: "POST",
-      body: form,
-    });
-  };
-  let res = await send();
-  if (res.status === 503) {
-    await sleep(retryDelayMs(res));
-    res = await send();
-    if (res.status === 503) throw new ApiError("unavailable");
-  }
+    return { method: "POST", body: form };
+  });
   if (!res.ok) throw mapError(res.status, await errorBody(res));
   try {
     const j = await res.json();

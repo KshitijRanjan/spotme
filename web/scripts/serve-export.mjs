@@ -3,7 +3,7 @@
 // Usage: npm run build && node scripts/serve-export.mjs [port]   (default 3000, or $PORT)
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../out", import.meta.url));
@@ -11,7 +11,9 @@ const port = Number(process.argv[2] ?? process.env.PORT ?? 3000);
 const types = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
   ".json": "application/json", ".svg": "image/svg+xml", ".ico": "image/x-icon",
-  ".txt": "text/plain", ".woff2": "font/woff2", ".png": "image/png", ".map": "application/json",
+  ".txt": "text/plain", ".woff": "font/woff", ".woff2": "font/woff2", ".png": "image/png",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".webmanifest": "application/manifest+json",
+  ".map": "application/json",
 };
 
 async function isFile(p) {
@@ -21,7 +23,7 @@ async function isFile(p) {
 async function resolve(pathname) {
   const rel = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, "");
   const base = join(root, rel);
-  if (!base.startsWith(root)) return null;
+  if (base !== root && !base.startsWith(root + sep)) return null;
   for (const c of [base, `${base}.html`, join(base, "index.html")]) {
     if (extname(c) !== "" || c.endsWith(".html")) { if (await isFile(c)) return c; }
   }

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, findMe, getEvent, warmUp, type ApiErrorCode, type EventInfo, type Photo } from "@/lib/api";
+import EventNotFound from "./EventNotFound";
 import Camera from "./Camera";
 import ErrorPlaceholder from "./ErrorPlaceholder";
 import ResultsPlaceholder from "./ResultsPlaceholder";
@@ -13,7 +14,7 @@ type Phase =
   | { name: "results"; photos: Photo[] }
   | { name: "error"; code: ApiErrorCode };
 
-type EventState = { kind: "loading" } | { kind: "missing" } | { kind: "down" } | { kind: "ok"; event: EventInfo };
+type EventState = { kind: "loading" } | { kind: "waking" } | { kind: "missing" } | { kind: "down" } | { kind: "ok"; event: EventInfo };
 
 export default function EventView({ slug }: { slug: string }) {
   const [ev, setEv] = useState<EventState>({ kind: "loading" });
@@ -26,7 +27,7 @@ export default function EventView({ slug }: { slug: string }) {
 
   useEffect(() => {
     let alive = true;
-    getEvent(slug)
+    getEvent(slug, { onWaking: () => alive && setEv({ kind: "waking" }) })
       .then((event) => alive && setEv(event ? { kind: "ok", event } : { kind: "missing" }))
       .catch(() => alive && setEv({ kind: "down" }));
     return () => {
@@ -48,13 +49,8 @@ export default function EventView({ slug }: { slug: string }) {
   const retake = useCallback(() => setPhase({ name: "camera" }), []);
 
   if (ev.kind === "loading") return <p role="status">Loading…</p>;
-  if (ev.kind === "missing")
-    return (
-      <div className="stack">
-        <h1>We couldn&apos;t find this event</h1>
-        <p>Please check the link you were given, or ask the host for a new one.</p>
-      </div>
-    );
+  if (ev.kind === "waking") return <p role="status">Getting things ready…</p>;
+  if (ev.kind === "missing") return <EventNotFound />;
   if (ev.kind === "down")
     return (
       <div className="stack">
