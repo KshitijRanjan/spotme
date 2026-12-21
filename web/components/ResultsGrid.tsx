@@ -10,7 +10,7 @@ import styles from "./ResultsGrid.module.css";
 type Props = {
   photos: Photo[];
   onRetake: () => void;
-  /** Header slot: Task 11 mounts <DownloadAll photos={photos} /> here. */
+  /** Header slot (EventView mounts <DownloadAll /> here). */
   actions?: ReactNode;
 };
 

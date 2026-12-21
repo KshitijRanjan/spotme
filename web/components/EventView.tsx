@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, findMe, getEvent, warmUp, type ApiErrorCode, type EventInfo, type Photo } from "@/lib/api";
 import EventNotFound from "./EventNotFound";
 import Camera from "./Camera";
+import DownloadAll from "./DownloadAll";
 import ResultsGrid from "./ResultsGrid";
 import { ErrorState } from "./states";
 
@@ -106,7 +107,7 @@ export default function EventView({ slug }: { slug: string }) {
             Scanning the gallery — this usually takes a few seconds…
           </p>
         )}
-        {phase.name === "results" && <ResultsGrid photos={phase.photos} onRetake={retake} />}
+        {phase.name === "results" && <ResultsGrid photos={phase.photos} onRetake={retake} actions={<DownloadAll photos={phase.photos} />} />}
         {phase.name === "error" && <ErrorState code={phase.code} onRetake={retake} onRetry={retry} />}
       </div>
       <p className="privacy">Your selfie is processed instantly and never stored.</p>
