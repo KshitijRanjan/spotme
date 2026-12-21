@@ -57,12 +57,14 @@ openssl rand -hex 32 | tr -d '\n' | gcloud secrets create spotme-admin-secret --
   --data-file=- --replication-policy=automatic
 ```
 
-The **same value** must later be set as the `ADMIN_SECRET` secret of the `spotme-admin` Worker (Task 23 documents the
+The **same value** must later be set as the `ADMIN_SECRET` secret of the `spotme-admin` Worker (part 9 documents the
 Worker side). Hand it over by piping, so it never prints and is never in shell history or the clipboard
-(run from the Worker's directory):
+(run from `web/`). The `-c wrangler.admin.jsonc` is essential: without it wrangler uses `wrangler.jsonc`, i.e. the
+**public guest Worker** `spotme`, which must never hold the secret:
 
 ```bash
-gcloud secrets versions access latest --secret spotme-admin-secret --project wedding-management-480322 | npx wrangler secret put ADMIN_SECRET
+gcloud secrets versions access latest --secret spotme-admin-secret --project wedding-management-480322 \
+  | npx --yes wrangler@4.176.2 secret put ADMIN_SECRET -c wrangler.admin.jsonc
 ```
 
 ## 4. IAM (Owner, or Controller with owner's OK)
@@ -143,3 +145,74 @@ Disable / roll back: `gcloud scheduler jobs pause spotme-expire-daily --project 
 Cloud Run Jobs bill only while an execution runs (an import is a few CPU-hours at most, expiry a minute a day).
 Cloud Scheduler's free tier covers 3 jobs; this uses 1. Secret Manager: a few cents at most. R2 free tier is 10 GB of
 storage; the expiry Job exists to keep event photos inside it.
+
+## 9. Admin site (Worker + Access) (Owner, dashboard steps; Controller may run the wrangler commands with owner's OK)
+
+The admin UI and its `/api/*` proxy run as a **second** Worker, `spotme-admin` (config `web/wrangler.admin.jsonc`,
+code `web/worker/admin-worker.ts`). Cloudflare Access can protect a whole `workers.dev` hostname but not a single path
+on it, which is why admin is a separate Worker rather than `/admin` on the public guest Worker `spotme`.
+
+What the Worker does: static files from the same `web/out` export; `/api/events`, `/api/events/<slug>`,
+`/api/events/<slug>/sync|extend` are forwarded to Cloud Run `/admin/...` with `X-Admin-Secret` added. Every `/api`
+request must carry a valid Access token (`Cf-Access-Jwt-Assertion`, signature checked against the team's keys);
+otherwise 403. While `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ADMIN_SECRET` or `API_BASE` is empty, every `/api` request
+answers 503 `admin_not_configured`, so the Worker is safe to deploy before Access exists.
+
+Wrangler is **not** a project dependency. Its version is pinned in the command text: `4.176.2` in
+`web/package.json` (`deploy:admin`) and in the commands below. To upgrade, change it in all three places
+(this doc, `package.json`, the comment in `wrangler.admin.jsonc`) and in the Workers Builds deploy command.
+
+### 9a. Create the Worker (Owner)
+
+1. Cloudflare dashboard -> **Workers & Pages -> Create -> Import a repository** -> the same GitHub repo as `spotme`.
+2. **Project name: `spotme-admin`** (must equal `name` in `wrangler.admin.jsonc`, or the build fails).
+3. Build settings:
+   - Root directory: `web`
+   - Build command: `npm ci && npm run build`
+   - Deploy command: `npx --yes wrangler@4.176.2 deploy -c wrangler.admin.jsonc`
+   - Production branch: `main` (the Worker exists once this branch is merged and built).
+4. Let the first build run. The admin page is reachable on `https://spotme-admin.<subdomain>.workers.dev` but `/api`
+   answers 503 until 9b and 9c are done. The static files contain no secret.
+
+### 9b. Set the secret (Owner, or Controller with owner's OK)
+
+From `web/` (the piped command from part 3; nothing is printed or stored in history):
+
+```bash
+gcloud secrets versions access latest --secret spotme-admin-secret --project wedding-management-480322 \
+  | npx --yes wrangler@4.176.2 secret put ADMIN_SECRET -c wrangler.admin.jsonc
+npx --yes wrangler@4.176.2 secret list -c wrangler.admin.jsonc     # shows the name ADMIN_SECRET only, never the value
+npx --yes wrangler@4.176.2 secret list                            # guest Worker `spotme`: ADMIN_SECRET must NOT be listed
+```
+
+### 9c. Cloudflare Access (Owner)
+
+1. **Zero Trust -> Access -> Applications -> Add an application -> Self-hosted**.
+2. Application domain: the Worker's hostname `spotme-admin.<subdomain>.workers.dev` (whole hostname, no path).
+   (Alternative with the same effect: Worker -> **Settings -> Domains & Routes -> workers.dev -> Enable Cloudflare
+   Access**, then **Manage Cloudflare Access** to edit the policy as in step 3.)
+3. Policy: action **Allow**, **Include -> Emails -> `<owner-email>`**. Nothing else (no "Everyone", no email domain).
+4. Identity providers: **One-time PIN** only.
+5. Save, then open the application and copy:
+   - **Application Audience (AUD) tag** -> `vars.ACCESS_AUD` in `web/wrangler.admin.jsonc`;
+   - the team domain `<team>.cloudflareaccess.com` (Zero Trust -> Settings -> Custom Pages / team name) ->
+     `vars.ACCESS_TEAM_DOMAIN` (host only; a pasted `https://` and trailing `/` are tolerated).
+   Neither value is a secret; both are committed.
+6. Commit on a branch, merge to `main` with owner approval; Workers Builds redeploys. Preview URLs are disabled in the
+   config (`preview_urls: false`) so the protected `workers.dev` hostname is the only way in.
+
+### 9d. Verify (Owner, or Controller with owner's OK)
+
+- [ ] A private/incognito browser opening `https://spotme-admin.<subdomain>.workers.dev/admin` gets the Access login
+      (email PIN), never the page. Only `<owner-email>` receives a PIN that works.
+- [ ] `curl -i https://spotme-admin.<subdomain>.workers.dev/api/events` (no token) -> a redirect to
+      `<team>.cloudflareaccess.com` or 403; never event data.
+- [ ] `curl -i -H 'Cf-Access-Jwt-Assertion: x' https://spotme-admin.<subdomain>.workers.dev/api/events` -> never data.
+- [ ] Signed in as the owner, the admin page lists events (the Worker forwarded with the secret).
+- [ ] Direct Cloud Run without the secret: `curl -i https://spotme-api-otuslmqeuq-ey.a.run.app/admin/events` -> 401/404.
+- [ ] The guest Worker (`spotme`) answers 404/asset for `/api/events` and has no `ADMIN_SECRET` (9b last command).
+- [ ] Browser devtools on the admin page: no `X-Admin-Secret` in any request or response (the Worker adds it on the
+      server side only); `npm test` also checks that `web/out` never contains that string.
+
+Roll back / lock out quickly: Worker -> Settings -> Domains & Routes -> disable `workers.dev`, or
+`npx --yes wrangler@4.176.2 secret delete ADMIN_SECRET -c wrangler.admin.jsonc` (then `/api` answers 503).
