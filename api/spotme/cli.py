@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import secrets
+import signal
 import sys
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -126,6 +127,11 @@ def _index_one(path, name, slug, event_id, pool, engine, storage) -> str:
     return INDEXED if faces else NO_FACE
 
 
+def _sigterm_to_exit(_signum, _frame):
+    """Cloud Run sends SIGTERM on task timeout: unwind so the job is marked failed."""
+    raise SystemExit(143)
+
+
 def cmd_import_drive(args, pool, engine, storage) -> int:
     from spotme.importer import run_import
 
@@ -136,6 +142,10 @@ def cmd_import_drive(args, pool, engine, storage) -> int:
         except ValueError:
             raise CliError(f"invalid job id {args.job_id!r}", 2) from None
     try:
+        previous = signal.signal(signal.SIGTERM, _sigterm_to_exit)
+    except ValueError:  # not the main thread
+        previous = None
+    try:
         s = run_import(
             args.slug, pool=pool, engine=engine, storage=storage, drive=args.drive, job_id=job_id
         )
@@ -143,6 +153,9 @@ def cmd_import_drive(args, pool, engine, storage) -> int:
         raise CliError(f"no event with slug {args.slug!r}") from None
     except repo.ImportAlreadyRunning:
         raise CliError(f"an import for {args.slug!r} is already running") from None
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
     print(f"imported={s.imported} skipped={s.skipped} no_face={s.no_face} failed={s.failed}")
     if s.error:
         print(f"spotme: import failed: {s.error}", file=sys.stderr)

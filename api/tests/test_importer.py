@@ -334,3 +334,98 @@ def test_cli_runs_import_and_exit_codes(conn, pool, event, capsys):
         drive=drive,
     )
     assert rc == 1
+
+
+# -- fix round 1 ---------------------------------------------------------------------------
+
+
+def _mid_run_engine(trigger_call, action):
+    fired = []
+
+    class E(FakeEngine):
+        def embed_faces(self, image):
+            if self.calls == trigger_call and not fired:
+                fired.append(1)
+                action()
+            return super().embed_faces(image)
+
+    return E(lambda _i: [FaceEmbedding(seeded_vector(1), area=1.0)])
+
+
+@pytest.mark.parametrize("how", ["ended", "expired", "deleted"])
+def test_event_gone_mid_run_stops_before_next_file(conn, pool, event, how):
+    def act():
+        if how == "ended":
+            conn.execute("UPDATE events SET ended_at = now() WHERE id = %s", (event,))
+        elif how == "expired":
+            conn.execute(
+                "UPDATE events SET expires_at = %s WHERE id = %s", (NOW - timedelta(days=1), event)
+            )
+        else:
+            conn.execute("DELETE FROM events WHERE id = %s", (event,))
+
+    drive = FakeDrive({f"file{i:07d}x": _img() for i in range(6)})
+    storage = InMemoryStorage()
+    s = _run(pool, drive, engine=_mid_run_engine(2, act), storage=storage)
+    assert s.error == "Event removed or ended."
+    # file 3 was already in flight when the event went away; nothing after it is stored
+    assert len(drive.downloads) == 3
+    assert len(storage.objects) <= 6
+    if how != "deleted":
+        assert _photo_count(conn, event) == 3
+        assert _job(conn, event).state == "failed"
+
+
+def test_sigterm_marks_job_failed(conn, pool, event):
+    import os
+    import signal
+
+    from spotme import cli
+
+    class Killer(FakeDrive):
+        def download(self, fid):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return super().download(fid)
+
+    previous = signal.getsignal(signal.SIGTERM)
+    drive = Killer({"fileaaaaaa1": _img()})
+    with pytest.raises(SystemExit) as exc:
+        main(
+            ["import-drive", "party"],
+            engine=_engine(),
+            storage=InMemoryStorage(),
+            pool=pool,
+            drive=drive,
+        )
+    assert exc.value.code == 143
+    assert signal.getsignal(signal.SIGTERM) == previous
+    assert cli._sigterm_to_exit
+    j = _job(conn, event)
+    assert (j.state, j.error) == ("failed", "Import crashed.") and j.finished_at is not None
+
+
+def test_per_file_failure_logs_one_secret_free_line(conn, pool, event, capsys):
+    drive = FakeDrive({"fileaaaaaa1": DriveError("download_failed"), "fileaaaaaa2": _img()})
+    drive.add("fileaaaaaa3", b"junk")
+
+    class Leaky(FakeEngine):
+        def embed_faces(self, image):
+            raise RuntimeError("https://x/?key=SECRET postgresql://u:pw@h/db")
+
+    drive.add("fileaaaaaa4", _img())
+    eng = Leaky({})
+    _run(pool, drive, engine=eng)
+    err = capsys.readouterr().err
+    assert "spotme: drive file fileaaaaaa1 failed: download_failed" in err
+    assert "spotme: drive file fileaaaaaa3 failed: corrupt" in err
+    assert "spotme: drive file fileaaaaaa4 failed: RuntimeError" in err
+    assert "SECRET" not in err and "pw@" not in err
+
+
+def test_oversize_by_listed_size_is_skipped_but_download_too_large_fails(conn, pool, event):
+    drive = FakeDrive({"fileaaaaaa1": _img(), "fileaaaaaa2": DriveError("too_large")})
+    f, data = drive.files["fileaaaaaa1"]
+    drive.files["fileaaaaaa1"] = (DriveFile(f.id, f.name, f.mime, 40_000_001), data)
+    s = _run(pool, drive)
+    assert (s.skipped, s.failed, s.imported) == (1, 1, 0)
+    assert drive.downloads == ["fileaaaaaa2"]

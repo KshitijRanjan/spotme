@@ -6,17 +6,18 @@ job row (`import_jobs`) carries progress and a short, secret-free final error.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from spotme import repo
 from spotme.drive import DriveError
-from spotme.images import ORIGINAL_MAX_SIDE, encode_original, load_image
+from spotme.images import ORIGINAL_MAX_SIDE, ImageError, encode_original, load_image
 from spotme.storage import make_thumbnail
 
 PROGRESS_EVERY = 10
-EVENT_CHECK_EVERY = 25
+MAX_FILE_BYTES = 40_000_000  # larger Drive files are skipped (spec), not failed
 
 _DRIVE_ERRORS = {
     "not_found": "Folder not found. Check the link.",
@@ -28,7 +29,11 @@ _DRIVE_ERROR_DEFAULT = "Could not read the Drive folder."
 
 @dataclass(frozen=True)
 class ImportSummary:
-    """`imported` counts every photo stored, including the `no_face` ones (as `spotme index`)."""
+    """`imported` counts every photo stored, including the `no_face` ones (as `spotme index`).
+
+    Counter semantics (same for the import_jobs row): `done` = imported only (incl. no_face);
+    `skipped` and `failed` are separate. Progress for a UI is (done + skipped + failed) / total.
+    """
 
     total: int
     imported: int
@@ -46,10 +51,18 @@ def drive_error_message(code: str) -> str:
     return _DRIVE_ERRORS.get(code, _DRIVE_ERROR_DEFAULT)
 
 
-def _event_active(pool, slug: str) -> bool:
+def _event_active(pool, slug: str, now) -> bool:
+    """Event exists, is not ended and not past its expiry (one indexed query)."""
     with pool.connection() as conn:
         ev = repo.get_event(conn, slug)
-    return ev is not None and ev.ended_at is None
+    return (
+        ev is not None and ev.ended_at is None and (ev.expires_at is None or ev.expires_at > now())
+    )
+
+
+def _failure_reason(e: Exception) -> str:
+    """Secret-free reason: fixed codes only, never the exception message."""
+    return e.code if isinstance(e, (DriveError, ImageError)) else type(e).__name__
 
 
 def _import_one(file, slug, event_id, pool, engine, storage, drive) -> str:
@@ -57,6 +70,8 @@ def _import_one(file, slug, event_id, pool, engine, storage, drive) -> str:
     with pool.connection() as conn:
         if repo.photo_exists_by_source(conn, event_id, file.id):
             return "skipped"
+    if file.size is not None and file.size > MAX_FILE_BYTES:
+        return "skipped"
     data = drive.download(file.id)
     image = load_image(data, file.mime, max_bytes=None, max_side=ORIGINAL_MAX_SIDE)
     del data
@@ -104,6 +119,7 @@ def run_import(
     error: str | None = None
 
     def progress(**extra) -> None:
+        # `done` = imported (incl. no_face) only; skipped/failed are separate counters.
         with pool.connection() as conn:
             repo.update_import_job(
                 conn,
@@ -130,6 +146,8 @@ def run_import(
         )
 
     try:
+        with pool.connection() as conn:
+            repo.update_import_job(conn, job_id, state="running", started_at=now())
         if event.ended_at is not None or (
             event.expires_at is not None and event.expires_at <= now()
         ):
@@ -147,13 +165,14 @@ def run_import(
         progress(total=total)
 
         for n, file in enumerate(files, start=1):
-            if n > 1 and (n - 1) % EVENT_CHECK_EVERY == 0 and not _event_active(pool, slug):
+            if not _event_active(pool, slug, now):  # before any download/upload
                 error = "Event removed or ended."
                 break
             try:
                 counts[_import_one(file, slug, event.id, pool, engine, storage, drive)] += 1
-            except Exception:  # one bad file must never abort the run; detail may hold secrets
+            except Exception as e:  # one bad file must never abort the run
                 counts["failed"] += 1
+                print(f"spotme: drive file {file.id} failed: {_failure_reason(e)}", file=sys.stderr)
             if n % PROGRESS_EVERY == 0:
                 progress()
         return finish()
