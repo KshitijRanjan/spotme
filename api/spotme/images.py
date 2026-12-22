@@ -15,7 +15,8 @@ ALLOWED_CONTENT_TYPES = {
     "image/heif",
 }
 # Pillow format names that correspond to the allowed types.
-_ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "HEIF"}
+# MPO is a JPEG with extra embedded frames (common from cameras); the first frame is the photo.
+_ALLOWED_FORMATS = {"JPEG", "MPO", "PNG", "WEBP", "HEIF"}
 MAX_BYTES = 10 * 1024 * 1024
 MAX_SIDE = 1600
 MAX_PIXELS = 100_000_000  # decompression-bomb guard (bulk indexing of event photos)

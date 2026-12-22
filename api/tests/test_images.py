@@ -132,3 +132,15 @@ def test_max_pixels_argument_overrides_default(jpeg_bytes):
 
 def test_selfie_pixel_cap_is_below_bulk_cap():
     assert images.SELFIE_MAX_PIXELS == 50_000_000 < images.MAX_PIXELS
+
+
+def test_multi_picture_camera_jpeg_is_accepted_as_its_first_frame():
+    """Many cameras write JPEGs with an embedded preview; Pillow reports these as MPO."""
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 300), "red").save(
+        buf, format="MPO", save_all=True, append_images=[Image.new("RGB", (100, 75), "blue")]
+    )
+    img = load_image(buf.getvalue(), "image/jpeg")
+    assert img.size == (400, 300)
+    r, g, b = img.getpixel((200, 150))
+    assert r > 200 and g < 60 and b < 60
