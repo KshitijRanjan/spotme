@@ -29,8 +29,8 @@
     // Filled in after the Access application exists (Task 25, docs/admin-setup.md part 9):
     // team domain like `<team>.cloudflareaccess.com`, and the Application Audience (AUD) tag.
     // While either is empty every /api request answers 503 admin_not_configured.
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_TEAM_DOMAIN": "rapid-smoke-b168.cloudflareaccess.com",
+    "ACCESS_AUD": "cfdbf4096e09e0febe648d96a8e9bd724a6efa719c7dfac476d6631197d8793b"
   }
   // ADMIN_SECRET is a Worker secret, set with
   //   ... | npx --yes wrangler@4.176.2 secret put ADMIN_SECRET -c wrangler.admin.jsonc
