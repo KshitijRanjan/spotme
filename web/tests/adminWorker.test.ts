@@ -113,6 +113,10 @@ async function setup(): Promise<Ctx> {
     "fetch",
     vi.fn(async (input: Request | string | URL, init: RequestInit = {}) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      // Behave like the Workers runtime, which (unlike Node) rejects redirect: "error".
+      if (init.redirect !== undefined && init.redirect !== "follow" && init.redirect !== "manual") {
+        throw new TypeError('Invalid redirect value. Use "follow" or "manual".');
+      }
       if (url.endsWith("/cdn-cgi/access/certs")) {
         ctx.jwksCalls += 1;
         if (!url.startsWith(`https://${ctx.team}/`)) throw new Error("unexpected jwks host");

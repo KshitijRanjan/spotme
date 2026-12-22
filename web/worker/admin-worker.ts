@@ -143,7 +143,7 @@ async function fetchJwks(certsUrl: string): Promise<JwksEntry | null> {
     const init: CfRequestInit = {
       method: "GET",
       headers: { accept: "application/json" },
-      redirect: "error",
+      redirect: "manual", // the Workers runtime rejects "error"; a 3xx is not res.ok, so still fails closed
       signal: AbortSignal.timeout(JWKS_TIMEOUT_MS),
       cf: { cacheTtl: 600, cacheEverything: true },
     };
